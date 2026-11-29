@@ -1,0 +1,198 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../models/local_track.dart';
+
+class PlaylistEntry {
+  const PlaylistEntry({
+    required this.name,
+    required this.color,
+    this.coverPath,
+    this.coverData,
+  });
+
+  final String name;
+  final Color color;
+  final String? coverPath;
+  final String? coverData;
+
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    'color': color.toARGB32(),
+    'coverPath': coverPath,
+    'coverData': coverData,
+  };
+
+  factory PlaylistEntry.fromJson(Map<String, dynamic> json) => PlaylistEntry(
+    name: json['name']?.toString() ?? '',
+    color: Color((json['color'] as num?)?.toInt() ?? 0xFF1ED760),
+    coverPath: json['coverPath']?.toString(),
+    coverData: json['coverData']?.toString(),
+  );
+}
+
+class PlaylistsStore {
+  PlaylistsStore._() {
+    _ready = _load();
+  }
+  static final instance = PlaylistsStore._();
+
+  late final Future<void> _ready;
+  Future<void> get ready => _ready;
+
+  static const _softColors = [
+    Color(0xFFB39DDB),
+    Color(0xFF90CAF9),
+    Color(0xFFA5D6A7),
+    Color(0xFFFFCC80),
+    Color(0xFFF48FB1),
+    Color(0xFF80DEEA),
+    Color(0xFFE6EE9C),
+    Color(0xFFCE93D8),
+    Color(0xFFFFAB91),
+    Color(0xFFB0BEC5),
+  ];
+
+  static const _storageKey = 'harmony_playlists_store';
+
+  final ValueNotifier<List<PlaylistEntry>> playlists =
+      ValueNotifier<List<PlaylistEntry>>([
+        const PlaylistEntry(name: 'Local', color: Color(0xFF1ED760)),
+      ]);
+
+  /// playlist name -> tracks (full data)
+  final Map<String, List<LocalTrack>> _tracks = {};
+
+  List<LocalTrack> tracksOf(String name) => List.unmodifiable(
+    sortTracksAlphabetically(uniqueTracksByPath(_tracks[name] ?? const [])),
+  );
+
+  Future<void> _load() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_storageKey);
+      if (raw == null || raw.isEmpty) return;
+      final data = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+      final pls = (data['playlists'] as List?) ?? [];
+      final loaded = pls
+          .whereType<Map>()
+          .map((e) => PlaylistEntry.fromJson(Map<String, dynamic>.from(e)))
+          .where((e) => e.name.isNotEmpty)
+          .toList();
+      if (loaded.isNotEmpty) playlists.value = loaded;
+      final tracks = Map<String, dynamic>.from(data['tracks'] as Map? ?? {});
+      _tracks.clear();
+      var removedDuplicates = false;
+      for (final entry in tracks.entries) {
+        final list = (entry.value as List?) ?? [];
+        final decodedTracks = list
+            .whereType<Map>()
+            .map(
+              (e) => LocalTrack(
+                path: e['path']?.toString() ?? '',
+                title: e['title']?.toString() ?? '',
+                artist: e['artist']?.toString() ?? '',
+                album: e['album']?.toString() ?? '',
+                durationMs: (e['durationMs'] as num?)?.toInt() ?? 0,
+                coverPath: e['coverPath']?.toString(),
+              ),
+            )
+            .where((t) => t.path.isNotEmpty)
+            .toList();
+        final uniqueTracks = uniqueTracksByPath(decodedTracks);
+        if (uniqueTracks.length != decodedTracks.length) {
+          removedDuplicates = true;
+        }
+        _tracks[entry.key.toString()] = sortTracksAlphabetically(uniqueTracks);
+      }
+      if (removedDuplicates) await _save();
+    } catch (_) {}
+  }
+
+  Future<void> _save() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final data = {
+        'playlists': playlists.value.map((e) => e.toJson()).toList(),
+        'tracks': _tracks.map(
+          (k, v) => MapEntry(
+            k,
+            v
+                .map(
+                  (t) => {
+                    'path': t.path,
+                    'title': t.title,
+                    'artist': t.artist,
+                    'album': t.album,
+                    'durationMs': t.durationMs,
+                    'coverPath': t.coverPath,
+                  },
+                )
+                .toList(),
+          ),
+        ),
+      };
+      await prefs.setString(_storageKey, jsonEncode(data));
+    } catch (_) {}
+  }
+
+  void add(String name) {
+    if (name.trim().isEmpty) return;
+    final color =
+        _softColors[DateTime.now().microsecondsSinceEpoch % _softColors.length];
+    playlists.value = [
+      ...playlists.value,
+      PlaylistEntry(name: name.trim(), color: color),
+    ];
+    _save();
+  }
+
+  void addTrack(String playlistName, LocalTrack track) {
+    final list = _tracks.putIfAbsent(playlistName, () => []);
+    final pathKey = trackPathKey(track.path);
+    if (!list.any((t) => trackPathKey(t.path) == pathKey)) {
+      list.add(track);
+      list.sort(compareTracksAlphabetically);
+      _save();
+    }
+  }
+
+  Future<void> updateCover(
+    String playlistName, {
+    String? coverPath,
+    String? coverData,
+  }) async {
+    var changed = false;
+    playlists.value = playlists.value.map((entry) {
+      if (entry.name != playlistName) return entry;
+      changed = true;
+      return PlaylistEntry(
+        name: entry.name,
+        color: entry.color,
+        coverPath: coverPath,
+        coverData: coverData,
+      );
+    }).toList();
+    if (changed) await _save();
+  }
+
+  void remove(String playlistName) {
+    if (playlistName == 'Local') return;
+    final remaining = playlists.value
+        .where((entry) => entry.name != playlistName)
+        .toList();
+    if (remaining.length == playlists.value.length) return;
+    playlists.value = remaining;
+    _tracks.remove(playlistName);
+    _save();
+  }
+
+  void removeTrack(String playlistName, String path) {
+    final list = _tracks[playlistName];
+    if (list == null) return;
+    list.removeWhere((t) => t.path == path);
+    _save();
+  }
+}
