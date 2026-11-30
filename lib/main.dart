@@ -5,13 +5,13 @@ import 'package:permission_handler/permission_handler.dart';
 
 import 'package:xora/xora.dart';
 import 'package:harmony/src/screens/one/home_screen.dart';
+import 'package:harmony/src/screens/one/harmony_settings_screen.dart';
 import 'package:harmony/src/screens/one/playlists_screen.dart';
 import 'package:harmony/src/screens/one/search_screen.dart';
 import 'package:harmony/src/services/local_music_service.dart';
 import 'package:harmony/src/services/harmony_audio_handler.dart';
 import 'package:harmony/src/services/player_service.dart';
 import 'package:harmony/src/services/playlists_store.dart';
-import 'package:harmony/src/services/related_tracks_service.dart';
 import 'package:harmony/src/shared/widgets/mini_player.dart';
 
 Future<void> main() async {
@@ -41,9 +41,7 @@ Future<void> main() async {
 }
 
 class HarmonyApp extends StatelessWidget {
-  const HarmonyApp({super.key, this.enableWebView = true});
-
-  final bool enableWebView;
+  const HarmonyApp({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -60,7 +58,6 @@ class HarmonyApp extends StatelessWidget {
             dark: mode == ThemeMode.dark,
             onToggleTheme: () =>
                 XoraThemeController.instance.setDark(mode != ThemeMode.dark),
-            enableWebView: enableWebView,
           ),
         );
       },
@@ -73,12 +70,10 @@ class HarmonyHome extends StatefulWidget {
     super.key,
     required this.dark,
     required this.onToggleTheme,
-    this.enableWebView = true,
   });
 
   final bool dark;
   final VoidCallback onToggleTheme;
-  final bool enableWebView;
 
   @override
   State<HarmonyHome> createState() => _HarmonyHomeState();
@@ -87,7 +82,6 @@ class HarmonyHome extends StatefulWidget {
 class _HarmonyHomeState extends State<HarmonyHome> {
   int _index = 0;
   String _userName = 'User';
-  String? _avatarPath;
   final PageController _pageController = PageController();
 
   @override
@@ -96,19 +90,18 @@ class _HarmonyHomeState extends State<HarmonyHome> {
     super.dispose();
   }
 
+  void _openSettings() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const HarmonySettingsScreen()),
+    );
+  }
+
   @override
   void initState() {
     super.initState();
-    PlayerService.instance.onTrackChanged = (track) =>
-        RelatedTracksService.instance.fetchAndEnqueue(track);
     XoraProfileStore.loadName().then((v) {
       if (v != null && v.trim().isNotEmpty && mounted) {
         setState(() => _userName = v);
-      }
-    });
-    XoraProfileStore.loadAvatarPath().then((v) {
-      if (v != null && v.trim().isNotEmpty && mounted) {
-        setState(() => _avatarPath = v);
       }
     });
   }
@@ -116,14 +109,7 @@ class _HarmonyHomeState extends State<HarmonyHome> {
   @override
   Widget build(BuildContext context) {
     final pages = <Widget>[
-      HomeScreen(
-        userName: _userName,
-        enableWebView:
-            widget.enableWebView &&
-            (kIsWeb ||
-                defaultTargetPlatform == TargetPlatform.android ||
-                defaultTargetPlatform == TargetPlatform.windows),
-      ),
+      HomeScreen(userName: _userName),
       PlaylistsScreen(),
       SearchScreen(),
     ];
@@ -139,41 +125,8 @@ class _HarmonyHomeState extends State<HarmonyHome> {
                     ? 'Search'
                     : 'Harmony',
                 backgroundColor: null,
-                avatarBorderColor: Theme.of(context).colorScheme.primary,
-                accountAvatarPath: _avatarPath,
-                accountName: _userName,
-                accountStatus: 'Premium',
-                accountInitials: _userName,
-                onAvatarTap: () async {
-                  final result = await showOneProfileEditDialog(
-                    context,
-                    initialName: _userName,
-                    initialAvatarPath: _avatarPath,
-                  );
-                  if (result == null) return;
-                  final name = result.name;
-                  final avatar = result.avatarPath;
-                  if (!mounted) return;
-                  setState(() {
-                    if (name.trim().isNotEmpty) {
-                      _userName = name;
-                    }
-                    _avatarPath = (avatar != null && avatar.trim().isNotEmpty)
-                        ? avatar
-                        : null;
-                  });
-                  await XoraProfileStore.save(
-                    name: _userName,
-                    avatarPath: _avatarPath,
-                  );
-                },
-                onProfileChanged: (name, path) {
-                  setState(() {
-                    _userName = name;
-                    _avatarPath = path;
-                  });
-                  XoraProfileStore.save(name: name, avatarPath: path);
-                },
+                avatar: const XoraIcon(XoraIcons.gear),
+                onAvatarTap: _openSettings,
               ),
               bottomBar: GestureDetector(
                 onHorizontalDragUpdate: (details) {
@@ -248,7 +201,21 @@ class _HarmonyHomeState extends State<HarmonyHome> {
             ),
           ],
         ),
-        tablet: XoraSlate(child: pages[_index.clamp(0, pages.length - 1)]),
+        tablet: XoraSlate(
+          child: Column(
+            children: [
+              Align(
+                alignment: Alignment.centerRight,
+                child: IconButton(
+                  onPressed: _openSettings,
+                  tooltip: 'Configuración',
+                  icon: const XoraIcon(XoraIcons.gear),
+                ),
+              ),
+              Expanded(child: pages[_index.clamp(0, pages.length - 1)]),
+            ],
+          ),
+        ),
         desktop: XoraNexo(
           appName: 'Harmony',
           topItems: [
@@ -262,6 +229,11 @@ class _HarmonyHomeState extends State<HarmonyHome> {
               label: 'Search',
               icon: XoraIcons.magnifyingGlass,
               onTap: () => setState(() => _index = 2),
+            ),
+            NexoSidebarItem(
+              label: 'Configuración',
+              icon: XoraIcons.gear,
+              onTap: _openSettings,
             ),
           ],
           sidebarSections: [
