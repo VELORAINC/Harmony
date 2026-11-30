@@ -8,7 +8,6 @@ import 'package:harmony/src/services/favorites_store.dart';
 import 'package:harmony/src/services/player_service.dart';
 import 'package:harmony/src/shared/widgets/cached_artwork.dart';
 import 'package:harmony/src/shared/utils/cover_color.dart';
-import 'package:harmony/src/services/webview_player_service.dart';
 
 class PlayerScreen extends StatefulWidget {
   const PlayerScreen({super.key});
@@ -21,17 +20,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   Color _bg = const Color(0xFF121212);
   String? _coverPath;
   bool _showQueue = false;
-  bool _muted = true;
   Color get _fg => _bg.computeLuminance() > 0.5 ? Colors.black : Colors.white;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    WebViewPlayerService.instance.onMutedChanged = (m) {
-      if (mounted) setState(() => _muted = m);
-    };
-    _muted = WebViewPlayerService.instance.muted;
-  }
 
   Future<void> _updateBg(LocalTrack? track) async {
     final path = track?.coverPath;
@@ -42,14 +31,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) setState(() => _bg = fallbackColor);
     });
-    if (path != null && path.isNotEmpty) {
+    if (path != null && isLocalTrackPath(path)) {
       try {
-        final ImageProvider<Object> provider;
-        if (path.startsWith('http')) {
-          provider = NetworkImage(path);
-        } else {
-          provider = FileImage(File(path));
-        }
+        final ImageProvider<Object> provider = FileImage(File(path));
         final color = await coverBackgroundColor(provider);
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) setState(() => _bg = color);
@@ -419,22 +403,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         onPressed: player.toggleRepeat,
                       ),
                       IconButton(
-                        icon: XoraIcon(
-                          _muted ? XoraIcons.volumeXmark : XoraIcons.volumeHigh,
-                          color: _muted ? _fg.withValues(alpha: 0.5) : _fg,
-                        ),
-                        onPressed: () {
-                          final newMuted = !_muted;
-                          setState(() => _muted = newMuted);
-                          if (newMuted) {
-                            WebViewPlayerService.instance.setMuted(true);
-                          } else {
-                            WebViewPlayerService.instance.setMuted(false);
-                            WebViewPlayerService.instance.unmute();
-                          }
-                        },
-                      ),
-                      IconButton(
+                        tooltip: 'Queue',
                         icon: XoraIcon(
                           XoraIcons.queueMusic,
                           color: _showQueue ? _fg : _fg.withValues(alpha: 0.5),

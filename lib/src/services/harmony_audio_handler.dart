@@ -47,10 +47,10 @@ class HarmonyAudioHandler extends BaseAudioHandler
     final Uri? artUri;
     if (coverPath == null || coverPath.isEmpty) {
       artUri = null;
-    } else if (coverPath.startsWith('http')) {
-      artUri = Uri.tryParse(coverPath);
-    } else {
+    } else if (isLocalTrackPath(coverPath)) {
       artUri = Uri.file(coverPath);
+    } else {
+      artUri = null;
     }
 
     return MediaItem(
