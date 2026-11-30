@@ -18,6 +18,14 @@ class LocalTrack {
   final DateTime? modifiedAt;
 }
 
+bool isLocalTrackPath(String path) {
+  final value = path.trim();
+  if (value.isEmpty) return false;
+  if (RegExp(r'^[a-zA-Z]:[\\/]').hasMatch(value)) return true;
+  final uri = Uri.tryParse(value);
+  return uri != null && !uri.hasScheme && !uri.hasAuthority;
+}
+
 String trackPathKey(String path) {
   final normalized = path.replaceAll(r'\', '/');
   return normalized.replaceFirst(

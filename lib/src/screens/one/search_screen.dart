@@ -2,15 +2,15 @@ import 'package:flutter/material.dart';
 
 import 'package:xora/xora.dart';
 import 'package:harmony/src/models/local_track.dart';
-import 'package:harmony/src/models/yt_track.dart';
 import 'package:harmony/src/services/player_service.dart';
+import 'package:harmony/src/services/local_music_service.dart';
 import 'package:harmony/src/services/playlists_store.dart';
-import 'package:harmony/src/services/youtube_search_service.dart';
-import 'package:harmony/src/services/search_history_service.dart';
 import 'package:harmony/src/shared/widgets/cached_artwork.dart';
 
 class SearchScreen extends StatefulWidget {
-  const SearchScreen({super.key});
+  const SearchScreen({super.key, this.musicService});
+
+  final LocalMusicService? musicService;
 
   @override
   State<SearchScreen> createState() => _SearchScreenState();
@@ -18,61 +18,51 @@ class SearchScreen extends StatefulWidget {
 
 class _SearchScreenState extends State<SearchScreen> {
   final TextEditingController _controller = TextEditingController();
-  List<YtTrack> _results = [];
-  List<YtTrack> _recent = [];
-  bool _loading = false;
+  late final LocalMusicService _musicService;
+  List<LocalTrack> _tracks = [];
+  bool _loading = true;
 
   @override
   void initState() {
     super.initState();
-    _loadRecent();
+    _musicService = widget.musicService ?? LocalMusicService.instance;
+    _musicService.libraryTracks.addListener(_onLibraryChanged);
+    _loadTracks();
   }
 
   @override
   void dispose() {
+    _musicService.libraryTracks.removeListener(_onLibraryChanged);
     _controller.dispose();
     super.dispose();
   }
 
-  Future<void> _loadRecent() async {
-    final r = await SearchHistoryService.instance.load();
-    if (mounted) setState(() => _recent = r);
+  Future<void> _loadTracks() async {
+    await _musicService.scan();
+    _onLibraryChanged();
   }
 
-  Future<void> _search(String q) async {
-    if (q.trim().isEmpty) return;
-    setState(() => _loading = true);
-    final res = await YouTubeSearchService.instance.search(q, limit: 40);
+  void _onLibraryChanged() {
     if (!mounted) return;
     setState(() {
-      _results = res;
+      _tracks = _musicService.libraryTracks.value
+          .where((track) => isLocalTrackPath(track.path))
+          .toList();
       _loading = false;
     });
   }
 
-  Future<void> _play(YtTrack t) async {
-    final track = LocalTrack(
-      path: 'https://www.youtube.com/watch?v=${t.id}',
-      title: t.title,
-      artist: t.artist,
-      album: '',
-      durationMs: t.durationSeconds * 1000,
-      coverPath: t.thumbnailUrl,
-    );
-    PlayerService.instance.play(track, playlistName: 'Search');
-    await SearchHistoryService.instance.add(t);
-    await _loadRecent();
+  List<LocalTrack> _filteredTracks() {
+    final query = _controller.text.trim().toLowerCase();
+    if (query.isEmpty) return _tracks;
+    return _tracks.where((track) {
+      return track.title.toLowerCase().contains(query) ||
+          track.artist.toLowerCase().contains(query) ||
+          track.album.toLowerCase().contains(query);
+    }).toList();
   }
 
-  Future<void> _addToPlaylist(YtTrack t) async {
-    final track = LocalTrack(
-      path: 'https://www.youtube.com/watch?v=${t.id}',
-      title: t.title,
-      artist: t.artist,
-      album: '',
-      durationMs: t.durationSeconds * 1000,
-      coverPath: t.thumbnailUrl,
-    );
+  Future<void> _addToPlaylist(LocalTrack track) async {
     final playlists = PlaylistsStore.instance.playlists.value
         .where((p) => p.name != 'Local')
         .toList();
@@ -131,83 +121,49 @@ class _SearchScreenState extends State<SearchScreen> {
     );
   }
 
-  Widget _trackRow(YtTrack t, {bool recent = false}) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
-      child: Row(
-        children: [
-          GestureDetector(
-            onTap: () => _play(t),
-            child: Row(
-              children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: CachedArtwork(
-                    path: t.thumbnailUrl,
-                    width: 52,
-                    height: 52,
-                    fallback: Container(
-                      width: 52,
-                      height: 52,
-                      color: Theme.of(context)
-                          .colorScheme
-                          .surfaceContainerHighest,
-                      child: const Center(child: XoraIcon(XoraIcons.musicNote)),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                SizedBox(
-                  width: MediaQuery.of(context).size.width * 0.45,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        t.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontWeight: FontWeight.w600,
-                          fontSize: 14,
-                          color: Theme.of(context).colorScheme.onSurface,
-                        ),
-                      ),
-                      Text(
-                        t.artist,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
+  Widget _trackRow(LocalTrack track, List<LocalTrack> queue) {
+    return ListTile(
+      leading: ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: CachedArtwork(
+          path: track.coverPath,
+          width: 52,
+          height: 52,
+          fallback: Container(
+            width: 52,
+            height: 52,
+            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+            child: const Center(child: XoraIcon(XoraIcons.musicNote)),
           ),
-          const Spacer(),
-          IconButton(
-            icon: const XoraIcon(XoraIcons.plus, size: 20, hoverable: false),
-            onPressed: () => _addToPlaylist(t),
-          ),
-          if (recent)
-            IconButton(
-              icon: const XoraIcon(XoraIcons.xmark, size: 20, hoverable: false),
-              onPressed: () async {
-                await SearchHistoryService.instance.remove(t.id);
-                await _loadRecent();
-              },
-            ),
-        ],
+        ),
+      ),
+      title: Text(
+        track.title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+      ),
+      subtitle: Text(
+        track.artist,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      onTap: () => PlayerService.instance.play(
+        track,
+        queue: queue,
+        playlistName: 'Search',
+      ),
+      trailing: IconButton(
+        tooltip: 'Add to playlist',
+        icon: const XoraIcon(XoraIcons.plus, size: 20, hoverable: false),
+        onPressed: () => _addToPlaylist(track),
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final showRecent = _results.isEmpty && !_loading;
+    final tracks = _filteredTracks();
     return Column(
       children: [
         Padding(
@@ -215,9 +171,8 @@ class _SearchScreenState extends State<SearchScreen> {
           child: TextField(
             controller: _controller,
             textInputAction: TextInputAction.search,
-            onSubmitted: _search,
             decoration: InputDecoration(
-              hintText: 'Search YouTube',
+              hintText: 'Search local music',
               prefixIcon: const Padding(
                 padding: EdgeInsets.all(12),
                 child: XoraIcon(XoraIcons.search, size: 20, hoverable: false),
@@ -231,9 +186,7 @@ class _SearchScreenState extends State<SearchScreen> {
                       ),
                       onPressed: () {
                         _controller.clear();
-                        setState(() {
-                          _results = [];
-                        });
+                        setState(() {});
                       },
                     )
                   : null,
@@ -250,23 +203,20 @@ class _SearchScreenState extends State<SearchScreen> {
         ),
         if (_loading) const LinearProgressIndicator(),
         Expanded(
-          child: showRecent
-              ? (_recent.isEmpty
-                    ? Center(
-                        child: Text(
-                          YouTubeSearchService.instance.lastError != null
-                              ? 'Error: ${YouTubeSearchService.instance.lastError}'
-                              : 'No recent searches',
-                        ),
-                      )
-                    : ListView.builder(
-                        itemCount: _recent.length,
-                        itemBuilder: (context, index) =>
-                            _trackRow(_recent[index], recent: true),
-                      ))
+          child: _loading
+              ? const SizedBox.shrink()
+              : tracks.isEmpty
+              ? Center(
+                  child: Text(
+                    _tracks.isEmpty
+                        ? 'No local music found'
+                        : 'No local tracks match your search',
+                  ),
+                )
               : ListView.builder(
-                  itemCount: _results.length,
-                  itemBuilder: (context, index) => _trackRow(_results[index]),
+                  itemCount: tracks.length,
+                  itemBuilder: (context, index) =>
+                      _trackRow(tracks[index], tracks),
                 ),
         ),
       ],

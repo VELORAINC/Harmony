@@ -4,8 +4,6 @@ import 'dart:math';
 
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xora/xora.dart';
-import 'package:flutter_inappwebview/flutter_inappwebview.dart';
-import 'package:harmony/src/services/webview_player_service.dart';
 
 import 'package:harmony/src/models/local_track.dart';
 import 'package:harmony/src/screens/one/local_screen.dart';
@@ -20,14 +18,9 @@ import 'package:harmony/src/shared/widgets/harmony_asset_cover.dart';
 import 'package:harmony/src/shared/widgets/playlist_artwork.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({
-    super.key,
-    this.userName = 'User',
-    this.enableWebView = true,
-  });
+  const HomeScreen({super.key, this.userName = 'User'});
 
   final String userName;
-  final bool enableWebView;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -142,42 +135,6 @@ class _HomeScreenState extends State<HomeScreen>
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
       children: [
-        ClipRRect(
-          borderRadius: BorderRadius.circular(16),
-          child: widget.enableWebView
-              ? SizedBox(
-                  height: 200,
-                  width: double.infinity,
-                  child: InAppWebView(
-                    initialUrlRequest: URLRequest(url: WebUri('about:blank')),
-                    initialSettings: InAppWebViewSettings(
-                      javaScriptEnabled: true,
-                      mediaPlaybackRequiresUserGesture: false,
-                      allowsInlineMediaPlayback: true,
-                      useHybridComposition: true,
-                      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                    ),
-                    onWebViewCreated: (controller) {
-                      WebViewPlayerService.instance.attachHandlers(controller);
-                    },
-                    onLoadStop: (controller, url) async {
-                      await WebViewPlayerService.instance.injectListeners();
-                    },
-                  ),
-                )
-              : Image.asset(
-                  'assets/Harmony-Github.png',
-                  height: 200,
-                  width: double.infinity,
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, _, _) => Container(
-                    height: 200,
-                    color: XoraColors.surfaceVariant,
-                    child: const XoraIcon(XoraIcons.image, size: 48),
-                  ),
-                ),
-        ),
-        const SizedBox(height: 16),
         _section(context, 'Recommended for you today'),
         _recommendedSlide(),
         const SizedBox(height: 16),
@@ -368,134 +325,211 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
+  Widget _folderPlaylistSlide(
+    BuildContext context,
+    DeviceFolderPlaylist folder,
+  ) {
+    const color = Color(0xFF1ED760);
+    final tracks = folder.tracks;
+    final cover =
+        folder.coverPath ?? (tracks.isEmpty ? null : tracks.first.coverPath);
+    return GestureDetector(
+      onTap: () {
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => PlaylistScreen(
+              title: folder.name,
+              totalDuration: Duration(
+                milliseconds: tracks.fold<int>(
+                  0,
+                  (sum, track) => sum + track.durationMs,
+                ),
+              ),
+              backgroundColor: color,
+              coverPath: cover,
+              coverData: folder.coverData,
+              canEditCover: true,
+              onCoverChanged: (coverPath, coverData) =>
+                  LocalMusicService.instance.updateFolderCover(
+                    folder.path,
+                    coverPath: coverPath,
+                    coverData: coverData,
+                  ),
+              tracks: tracks,
+            ),
+          ),
+        );
+      },
+      child: SizedBox(
+        width: 110,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: PlaylistArtwork(
+                  path: cover,
+                  data: folder.coverData,
+                  backgroundColor: color,
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              folder.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _playlistsSlide() {
     return ValueListenableBuilder<List<PlaylistEntry>>(
       valueListenable: PlaylistsStore.instance.playlists,
       builder: (context, playlists, _) {
-        if (playlists.isEmpty) {
-          return SizedBox(
-            height: 150,
-            child: Center(
-              child: Text(
-                'No playlists',
-                style: TextStyle(color: XoraColors.textSecondary),
-              ),
-            ),
-          );
-        }
-        return SizedBox(
-          height: 150,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            itemCount: playlists.length + 1,
-            separatorBuilder: (_, _) => const SizedBox(width: 12),
-            itemBuilder: (context, i) {
-              if (i == 0) {
-                return GestureDetector(
-                  onTap: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => const FavoritesScreen(),
+        return ValueListenableBuilder<List<DeviceFolderPlaylist>>(
+          valueListenable: LocalMusicService.instance.folderPlaylists,
+          builder: (context, folders, _) {
+            if (playlists.isEmpty && folders.isEmpty) {
+              return SizedBox(
+                height: 150,
+                child: Center(
+                  child: Text(
+                    'No playlists',
+                    style: TextStyle(color: XoraColors.textSecondary),
+                  ),
+                ),
+              );
+            }
+            return SizedBox(
+              height: 150,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: playlists.length + folders.length + 1,
+                separatorBuilder: (_, _) => const SizedBox(width: 12),
+                itemBuilder: (context, i) {
+                  if (i == 0) {
+                    return GestureDetector(
+                      onTap: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const FavoritesScreen(),
+                          ),
+                        );
+                      },
+                      child: SizedBox(
+                        width: 110,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(12),
+                                child: const HarmonyAssetCover(
+                                  path: 'assets/Logo-Favoritos.png',
+                                  backgroundColor: Color(0xFFFF4E6B),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            const Text(
+                              'Favorites',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontWeight: FontWeight.w600,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     );
-                  },
-                  child: SizedBox(
-                    width: 110,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(12),
-                            child: const HarmonyAssetCover(
-                              path: 'assets/Logo-Favoritos.png',
-                              backgroundColor: Color(0xFFFF4E6B),
+                  }
+                  final playlistIndex = i - 1;
+                  if (playlistIndex >= playlists.length) {
+                    return _folderPlaylistSlide(
+                      context,
+                      folders[playlistIndex - playlists.length],
+                    );
+                  }
+                  final entry = playlists[playlistIndex];
+                  final tracks = PlaylistsStore.instance.tracksOf(entry.name);
+                  final cover =
+                      entry.coverPath ??
+                      (tracks.isNotEmpty ? tracks.first.coverPath : null);
+                  return GestureDetector(
+                    onTap: () {
+                      if (entry.name == 'Local') {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const LocalScreen(),
+                          ),
+                        );
+                        return;
+                      }
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => PlaylistScreen(
+                            title: entry.name,
+                            totalDuration: Duration(
+                              milliseconds: tracks.fold<int>(
+                                0,
+                                (sum, track) => sum + track.durationMs,
+                              ),
+                            ),
+                            backgroundColor: entry.color,
+                            coverPath: cover,
+                            coverData: entry.coverData,
+                            canEditCover: true,
+                            tracks: tracks,
+                          ),
+                        ),
+                      );
+                    },
+                    child: SizedBox(
+                      width: 110,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(12),
+                              child: entry.name == 'Local'
+                                  ? const HarmonyAssetCover(
+                                      path: 'assets/Logo-Local.png',
+                                      backgroundColor: Color(0xFF8A9B68),
+                                    )
+                                  : PlaylistArtwork(
+                                      path: cover,
+                                      data: entry.coverData,
+                                      backgroundColor: entry.color,
+                                    ),
                             ),
                           ),
-                        ),
-                        const SizedBox(height: 6),
-                        const Text(
-                          'Favorites',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontWeight: FontWeight.w600,
-                            fontSize: 12,
+                          const SizedBox(height: 6),
+                          Text(
+                            entry.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w600,
+                              fontSize: 12,
+                            ),
                           ),
-                        ),
-                      ],
-                    ),
-                  ),
-                );
-              }
-              final entry = playlists[i - 1];
-              final tracks = PlaylistsStore.instance.tracksOf(entry.name);
-              final cover =
-                  entry.coverPath ??
-                  (tracks.isNotEmpty ? tracks.first.coverPath : null);
-              return GestureDetector(
-                onTap: () {
-                  if (entry.name == 'Local') {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const LocalScreen()),
-                    );
-                    return;
-                  }
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => PlaylistScreen(
-                        title: entry.name,
-                        totalDuration: Duration(
-                          milliseconds: tracks.fold<int>(
-                            0,
-                            (s, t) => s + t.durationMs,
-                          ),
-                        ),
-                        backgroundColor: entry.color,
-                        coverPath: cover,
-                        coverData: entry.coverData,
-                        canEditCover: true,
-                        tracks: tracks,
+                        ],
                       ),
                     ),
                   );
                 },
-                child: SizedBox(
-                  width: 110,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(12),
-                          child: entry.name == 'Local'
-                              ? const HarmonyAssetCover(
-                                  path: 'assets/Logo-Local.png',
-                                  backgroundColor: Color(0xFF8A9B68),
-                                )
-                              : PlaylistArtwork(
-                                  path: cover,
-                                  data: entry.coverData,
-                                  backgroundColor: entry.color,
-                                ),
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        entry.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w600,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            },
-          ),
+              ),
+            );
+          },
         );
       },
     );
