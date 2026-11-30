@@ -99,9 +99,11 @@ class PlaylistsStore {
                 coverPath: e['coverPath']?.toString(),
               ),
             )
-            .where((t) => t.path.isNotEmpty)
             .toList();
-        final uniqueTracks = uniqueTracksByPath(decodedTracks);
+        final localTracks = decodedTracks
+            .where((track) => isLocalTrackPath(track.path))
+            .toList();
+        final uniqueTracks = uniqueTracksByPath(localTracks);
         if (uniqueTracks.length != decodedTracks.length) {
           removedDuplicates = true;
         }
@@ -150,13 +152,23 @@ class PlaylistsStore {
   }
 
   void addTrack(String playlistName, LocalTrack track) {
+    addTracks(playlistName, [track]);
+  }
+
+  void addTracks(String playlistName, Iterable<LocalTrack> tracks) {
     final list = _tracks.putIfAbsent(playlistName, () => []);
-    final pathKey = trackPathKey(track.path);
-    if (!list.any((t) => trackPathKey(t.path) == pathKey)) {
-      list.add(track);
-      list.sort(compareTracksAlphabetically);
-      _save();
+    final paths = list.map((track) => trackPathKey(track.path)).toSet();
+    var changed = false;
+    for (final track in tracks) {
+      if (!isLocalTrackPath(track.path)) continue;
+      if (paths.add(trackPathKey(track.path))) {
+        list.add(track);
+        changed = true;
+      }
     }
+    if (!changed) return;
+    list.sort(compareTracksAlphabetically);
+    _save();
   }
 
   Future<void> updateCover(

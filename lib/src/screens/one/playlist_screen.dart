@@ -5,11 +5,10 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 
 import 'package:harmony/src/models/local_track.dart';
+import 'package:harmony/src/services/cover_storage.dart';
 import 'package:harmony/src/services/favorites_store.dart';
-import 'package:harmony/src/services/download_service.dart';
 import 'package:harmony/src/services/player_service.dart';
 import 'package:harmony/src/services/playlists_store.dart';
 import 'package:harmony/src/shared/utils/cover_color.dart';
@@ -31,7 +30,7 @@ class PlaylistScreen extends StatefulWidget {
     this.canEditCover = false,
     this.backgroundColor,
     this.onShuffle,
-    this.onDownload,
+    this.onCoverChanged,
   });
 
   final String title;
@@ -47,7 +46,8 @@ class PlaylistScreen extends StatefulWidget {
   final bool canEditCover;
   final Color? backgroundColor;
   final VoidCallback? onShuffle;
-  final VoidCallback? onDownload;
+  final Future<void> Function(String? coverPath, String? coverData)?
+  onCoverChanged;
 
   @override
   State<PlaylistScreen> createState() => _PlaylistScreenState();
@@ -67,7 +67,6 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
   bool get showMiniPlayer => widget.showMiniPlayer;
   Color? get backgroundColor => _backgroundColor;
   VoidCallback? get onShuffle => widget.onShuffle;
-  VoidCallback? get onDownload => widget.onDownload;
 
   String? get _displayCoverPath {
     if (_coverPath != null) return _coverPath;
@@ -122,10 +121,10 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
       final ImageProvider<Object> provider;
       if (data != null && data.isNotEmpty) {
         provider = MemoryImage(base64Decode(data));
-      } else if (path!.startsWith('http')) {
-        provider = NetworkImage(path);
-      } else {
+      } else if (isLocalTrackPath(path!)) {
         provider = FileImage(File(path));
+      } else {
+        return;
       }
       final color = await coverBackgroundColor(provider);
       if (!mounted || _colorSource != source) return;
@@ -150,36 +149,29 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
         if (bytes == null) throw StateError('Could not read the file bytes.');
         data = base64Encode(bytes);
       } else {
-        final directory = await getApplicationSupportDirectory();
-        final coversDirectory = Directory(
-          p.join(directory.path, 'playlist_covers'),
-        );
-        await coversDirectory.create(recursive: true);
         final extension =
             file.extension ?? p.extension(file.name).replaceFirst('.', '');
-        final safeTitle = title.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
-        final name = '${safeTitle}_${DateTime.now().microsecondsSinceEpoch}';
-        final destination = File(
-          p.join(
-            coversDirectory.path,
-            extension.isEmpty ? name : '$name.$extension',
-          ),
+        final bytes =
+            file.bytes ??
+            (file.path == null ? null : await File(file.path!).readAsBytes());
+        if (bytes == null) throw StateError('Could not read the file bytes.');
+        path = await CoverStorage.save(
+          title: title,
+          extension: extension,
+          bytes: bytes,
         );
-        if (file.path != null) {
-          await File(file.path!).copy(destination.path);
-        } else if (file.bytes != null) {
-          await destination.writeAsBytes(file.bytes!);
-        } else {
-          throw StateError('Could not read the file bytes.');
-        }
-        path = destination.path;
       }
 
-      await PlaylistsStore.instance.updateCover(
-        title,
-        coverPath: path,
-        coverData: data,
-      );
+      final onCoverChanged = widget.onCoverChanged;
+      if (onCoverChanged != null) {
+        await onCoverChanged(path, data);
+      } else {
+        await PlaylistsStore.instance.updateCover(
+          title,
+          coverPath: path,
+          coverData: data,
+        );
+      }
       if (!mounted) return;
       setState(() {
         _coverPath = path;
@@ -216,7 +208,15 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
   }
 
   Future<void> _showAddToPlaylist(LocalTrack track) async {
-    final controller = TextEditingController();
+    await _showAddTracksToPlaylist([track]);
+  }
+
+  Future<void> _showAddAllToPlaylist(List<LocalTrack> playlistTracks) async {
+    if (playlistTracks.isEmpty) return;
+    await _showAddTracksToPlaylist(playlistTracks);
+  }
+
+  Future<void> _showAddTracksToPlaylist(List<LocalTrack> tracksToAdd) async {
     await showModalBottomSheet<void>(
       context: context,
       builder: (sheetContext) => SafeArea(
@@ -237,19 +237,27 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const ListTile(title: Text('Add to playlist')),
+                    ListTile(
+                      title: Text(
+                        tracksToAdd.length == 1
+                            ? 'Add to playlist'
+                            : 'Add all to playlist',
+                      ),
+                    ),
                     ListTile(
                       leading: const Icon(Icons.add),
                       title: const Text('New playlist'),
                       onTap: () async {
                         Navigator.of(sheetContext).pop();
-                        final name = await showDialog<String>(
+                        var playlistName = '';
+                        String? name;
+                        name = await showDialog<String>(
                           context: this.context,
                           builder: (dialogContext) => AlertDialog(
                             title: const Text('New playlist'),
                             content: TextField(
-                              controller: controller,
                               autofocus: true,
+                              onChanged: (value) => playlistName = value,
                             ),
                             actions: [
                               TextButton(
@@ -259,7 +267,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                               FilledButton(
                                 onPressed: () => Navigator.pop(
                                   dialogContext,
-                                  controller.text.trim(),
+                                  playlistName.trim(),
                                 ),
                                 child: const Text('Create'),
                               ),
@@ -268,16 +276,16 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                         );
                         if (name == null || name.isEmpty) return;
                         PlaylistsStore.instance.add(name);
-                        PlaylistsStore.instance.addTrack(name, track);
-                        _showAddedMessage(name);
+                        PlaylistsStore.instance.addTracks(name, tracksToAdd);
+                        _showAddedMessage(name, tracksToAdd.length);
                       },
                     ),
-                    if (title != 'Favorites')
+                    if (tracksToAdd.length == 1 && title != 'Favorites')
                       ListTile(
                         leading: const Icon(Icons.favorite),
                         title: const Text('Favorites'),
                         onTap: () {
-                          FavoritesStore.instance.add(track);
+                          FavoritesStore.instance.add(tracksToAdd.first);
                           Navigator.of(sheetContext).pop();
                           _showAddedMessage('Favorites');
                         },
@@ -286,12 +294,12 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                       (playlist) => ListTile(
                         title: Text(playlist.name),
                         onTap: () {
-                          PlaylistsStore.instance.addTrack(
+                          PlaylistsStore.instance.addTracks(
                             playlist.name,
-                            track,
+                            tracksToAdd,
                           );
                           Navigator.of(sheetContext).pop();
-                          _showAddedMessage(playlist.name);
+                          _showAddedMessage(playlist.name, tracksToAdd.length);
                         },
                       ),
                     ),
@@ -303,12 +311,18 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
         ),
       ),
     );
-    controller.dispose();
   }
 
-  void _showAddedMessage(String playlistName) {
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text('Added to $playlistName')));
+  void _showAddedMessage(String playlistName, [int trackCount = 1]) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          trackCount == 1
+              ? 'Added to $playlistName'
+              : 'Added $trackCount tracks to $playlistName',
+        ),
+      ),
+    );
   }
 
   @override
@@ -388,25 +402,6 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                                   widget.backgroundColor ?? Colors.black26,
                               iconSize: 64,
                             ),
-                          if (widget.canEditCover)
-                            Positioned(
-                              right: 12,
-                              bottom: 12,
-                              child: DecoratedBox(
-                                decoration: BoxDecoration(
-                                  color: Colors.black54,
-                                  borderRadius: BorderRadius.circular(20),
-                                ),
-                                child: const Padding(
-                                  padding: EdgeInsets.all(8),
-                                  child: Icon(
-                                    Icons.edit,
-                                    size: 18,
-                                    color: Colors.white,
-                                  ),
-                                ),
-                              ),
-                            ),
                         ],
                       ),
                     ),
@@ -447,18 +442,20 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                       color: backgroundColor,
                       onPressed: rows.isEmpty
                           ? null
-                          : () => PlayerService.instance.play(
-                              rows.first,
-                              queue: rows,
+                          : () => PlayerService.instance.playPlaylist(
+                              rows,
                               playlistName: title,
                               playlistColor: backgroundColor,
                             ),
                     ),
                     const SizedBox(width: 12),
-                    _DownloadButton(
-                      tracks: rows,
-                      textColor: _textColor,
-                      onDownload: onDownload,
+                    _CircleButton(
+                      tooltip: 'Add all to another playlist',
+                      icon: XoraIcons.plus,
+                      color: _textColor,
+                      onPressed: tracks == null || rows.isEmpty
+                          ? null
+                          : () => _showAddAllToPlaylist(rows),
                     ),
                   ],
                 ),
@@ -593,10 +590,9 @@ class _TrackRow extends StatelessWidget {
               IconButton(
                 tooltip: 'Add to another playlist',
                 visualDensity: VisualDensity.compact,
-                icon: XoraIcon(XoraIcons.plus, color: textColor, size: 20),
+                icon: XoraIcon(XoraIcons.plus, color: mutedColor, size: 20),
                 onPressed: onAddToPlaylist,
               ),
-            XoraIcon(XoraIcons.moreHoriz, color: mutedColor, size: 22),
           ],
         ),
       ),
@@ -604,99 +600,22 @@ class _TrackRow extends StatelessWidget {
   }
 }
 
-class _DownloadButton extends StatefulWidget {
-  const _DownloadButton({
-    required this.tracks,
-    required this.textColor,
-    this.onDownload,
-  });
-
-  final List<LocalTrack> tracks;
-  final Color textColor;
-  final VoidCallback? onDownload;
-
-  @override
-  State<_DownloadButton> createState() => _DownloadButtonState();
-}
-
-class _DownloadButtonState extends State<_DownloadButton> {
-  bool _downloading = false;
-  bool? _downloaded;
-
-  @override
-  void initState() {
-    super.initState();
-    _refresh();
-  }
-
-  Future<void> _refresh() async {
-    final d = await DownloadService.instance.isDownloaded(widget.tracks);
-    if (mounted) setState(() => _downloaded = d);
-  }
-
-  Future<void> _start() async {
-    if (widget.onDownload != null) {
-      widget.onDownload!();
-      return;
-    }
-    setState(() => _downloading = true);
-    final n = await DownloadService.instance.downloadPlaylist(widget.tracks);
-    if (!mounted) return;
-    setState(() => _downloading = false);
-    await _refresh();
-    if (mounted) {
-      final err = DownloadService.instance.lastError;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            n == 0 ? (err ?? 'Download failed') : 'Downloaded $n tracks',
-          ),
-        ),
-      );
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (_downloading) {
-      return Material(
-        color: Colors.white12,
-        shape: const CircleBorder(),
-        child: const SizedBox(
-          width: 52,
-          height: 52,
-          child: Center(
-            child: SizedBox(
-              width: 22,
-              height: 22,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                color: Colors.white,
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-    final downloaded = _downloaded == true;
-    return _CircleButton(
-      icon: downloaded ? XoraIcons.check : XoraIcons.download,
-      color: downloaded ? Colors.white : widget.textColor,
-      onPressed: downloaded ? null : _start,
-    );
-  }
-}
-
 class _CircleButton extends StatelessWidget {
-  const _CircleButton({required this.icon, this.onPressed, this.color});
+  const _CircleButton({
+    required this.icon,
+    this.onPressed,
+    this.color,
+    this.tooltip,
+  });
 
   final dynamic icon;
   final VoidCallback? onPressed;
   final Color? color;
+  final String? tooltip;
 
   @override
   Widget build(BuildContext context) {
-    return Material(
+    final button = Material(
       color: Colors.white12,
       shape: const CircleBorder(),
       child: InkWell(
@@ -711,6 +630,7 @@ class _CircleButton extends StatelessWidget {
         ),
       ),
     );
+    return tooltip == null ? button : Tooltip(message: tooltip!, child: button);
   }
 }
 
