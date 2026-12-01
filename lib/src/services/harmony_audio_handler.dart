@@ -4,6 +4,7 @@ import 'package:harmony/src/models/local_track.dart';
 
 class HarmonyAudioHandler extends BaseAudioHandler
     with QueueHandler, SeekHandler {
+  static const _nowPlayingMediaId = 'harmony_now_playing';
   Future<void> Function()? onPlayRequested;
   Future<void> Function()? onPauseRequested;
   Future<void> Function()? onNextRequested;
@@ -16,6 +17,40 @@ class HarmonyAudioHandler extends BaseAudioHandler
     if (currentIndex >= 0 && currentIndex < items.length) {
       mediaItem.add(items[currentIndex]);
     }
+  }
+
+  @override
+  Future<List<MediaItem>> getChildren(
+    String parentMediaId, [
+    Map<String, dynamic>? options,
+  ]) async {
+    if (parentMediaId == AudioService.browsableRootId) {
+      return const [
+        MediaItem(
+          id: _nowPlayingMediaId,
+          title: 'Reproduciendo',
+          playable: false,
+        ),
+      ];
+    }
+    if (parentMediaId == _nowPlayingMediaId) {
+      final currentItem = mediaItem.value;
+      return currentItem == null ? [] : [currentItem];
+    }
+    return [];
+  }
+
+  @override
+  Future<MediaItem?> getMediaItem(String mediaId) async {
+    if (mediaId == _nowPlayingMediaId) {
+      return const MediaItem(
+        id: _nowPlayingMediaId,
+        title: 'Reproduciendo',
+        playable: false,
+      );
+    }
+    final currentItem = mediaItem.value;
+    return currentItem?.id == mediaId ? currentItem : null;
   }
 
   void updatePlaybackState({
@@ -67,6 +102,14 @@ class HarmonyAudioHandler extends BaseAudioHandler
 
   @override
   Future<void> play() async => onPlayRequested?.call();
+
+  @override
+  Future<void> playFromMediaId(
+    String mediaId, [
+    Map<String, dynamic>? extras,
+  ]) async {
+    if (mediaItem.value?.id == mediaId) await play();
+  }
 
   @override
   Future<void> pause() async => onPauseRequested?.call();

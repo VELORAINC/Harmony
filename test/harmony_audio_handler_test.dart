@@ -30,6 +30,36 @@ void main() {
       expect((await handler.queue.first).length, 1);
     });
 
+    test(
+      'exposes only the current track through Android Auto browsing',
+      () async {
+        final handler = HarmonyAudioHandler();
+        const track = LocalTrack(
+          path: '/music/song.mp3',
+          title: 'Canción',
+          artist: 'Artista',
+        );
+        handler.updateMedia([track], 0);
+
+        final rootChildren = await handler.getChildren(
+          AudioService.browsableRootId,
+        );
+        expect(rootChildren, hasLength(1));
+        expect(rootChildren.single.id, 'harmony_now_playing');
+        expect(rootChildren.single.playable, isFalse);
+
+        final nowPlaying = await handler.getChildren(rootChildren.single.id);
+        expect(nowPlaying, hasLength(1));
+        expect(nowPlaying.single.id, track.path);
+        expect(nowPlaying.single.playable, isTrue);
+
+        var playRequested = false;
+        handler.onPlayRequested = () async => playRequested = true;
+        await handler.playFromMediaId(track.path);
+        expect(playRequested, isTrue);
+      },
+    );
+
     test('publishes playback state and notification controls', () {
       final handler = HarmonyAudioHandler();
 
