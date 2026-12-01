@@ -132,21 +132,29 @@ class _HomeScreenState extends State<HomeScreen>
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
-      children: [
-        _section(context, 'Recommended for you today'),
-        _recommendedSlide(),
-        const SizedBox(height: 16),
-        _section(context, 'Recently added'),
-        _newestSlide(),
-        const SizedBox(height: 16),
-        _section(context, 'Your playlists'),
-        _playlistsSlide(),
-        const SizedBox(height: 16),
-        _section(context, 'Recently played'),
-        _recentSlide(),
-      ],
+    return ListenableBuilder(
+      listenable: PlayerService.instance,
+      builder: (context, _) => ListView(
+        padding: EdgeInsets.fromLTRB(
+          16,
+          8,
+          16,
+          PlayerService.instance.contentBottomPadding,
+        ),
+        children: [
+          _section(context, 'Recommended for you today'),
+          _recommendedSlide(),
+          const SizedBox(height: 16),
+          _section(context, 'Recently added'),
+          _newestSlide(),
+          const SizedBox(height: 16),
+          _section(context, 'Your playlists'),
+          _playlistsSlide(),
+          const SizedBox(height: 16),
+          _section(context, 'Recently played'),
+          _recentSlide(),
+        ],
+      ),
     );
   }
 

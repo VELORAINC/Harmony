@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:xora/xora.dart';
 import 'package:harmony/src/models/local_track.dart';
@@ -17,9 +18,14 @@ class SearchScreen extends StatefulWidget {
 }
 
 class _SearchScreenState extends State<SearchScreen> {
+  static const _searchHistoryStorageKey = 'harmony_recent_searches';
+  static const _maxRecentSearches = 30;
+
   final TextEditingController _controller = TextEditingController();
   late final LocalMusicService _musicService;
   List<LocalTrack> _tracks = [];
+  List<String> _recentSearches = [];
+  late final Future<void> _searchHistoryLoad;
   bool _loading = true;
 
   @override
@@ -27,6 +33,7 @@ class _SearchScreenState extends State<SearchScreen> {
     super.initState();
     _musicService = widget.musicService ?? LocalMusicService.instance;
     _musicService.libraryTracks.addListener(_onLibraryChanged);
+    _searchHistoryLoad = _loadRecentSearches();
     _loadTracks();
   }
 
@@ -54,12 +61,70 @@ class _SearchScreenState extends State<SearchScreen> {
 
   List<LocalTrack> _filteredTracks() {
     final query = _controller.text.trim().toLowerCase();
-    if (query.isEmpty) return _tracks;
+    if (query.isEmpty) return [];
     return _tracks.where((track) {
       return track.title.toLowerCase().contains(query) ||
           track.artist.toLowerCase().contains(query) ||
           track.album.toLowerCase().contains(query);
     }).toList();
+  }
+
+  Future<void> _loadRecentSearches() async {
+    final preferences = await SharedPreferences.getInstance();
+    final storedSearches = preferences.getStringList(_searchHistoryStorageKey);
+    final recentSearches = <String>[];
+    for (final search in storedSearches ?? const <String>[]) {
+      final trimmedSearch = search.trim();
+      if (trimmedSearch.isEmpty ||
+          recentSearches.any(
+            (recentSearch) =>
+                recentSearch.toLowerCase() == trimmedSearch.toLowerCase(),
+          )) {
+        continue;
+      }
+      recentSearches.add(trimmedSearch);
+      if (recentSearches.length == _maxRecentSearches) break;
+    }
+    if (!mounted) return;
+    setState(() => _recentSearches = recentSearches);
+  }
+
+  Future<void> _recordSearch(String value) async {
+    await _searchHistoryLoad;
+    final search = value.trim();
+    if (search.isEmpty) return;
+    final recentSearches = [
+      search,
+      ..._recentSearches.where(
+        (recentSearch) => recentSearch.toLowerCase() != search.toLowerCase(),
+      ),
+    ].take(_maxRecentSearches).toList();
+    if (mounted) setState(() => _recentSearches = recentSearches);
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setStringList(_searchHistoryStorageKey, recentSearches);
+  }
+
+  void _searchFromHistory(String search) {
+    _controller
+      ..text = search
+      ..selection = TextSelection.collapsed(offset: search.length);
+    setState(() {});
+  }
+
+  Widget _buildRecentSearches(double bottomPadding) {
+    if (_recentSearches.isEmpty) return const SizedBox.shrink();
+    return ListView.builder(
+      padding: EdgeInsets.fromLTRB(16, 8, 16, bottomPadding),
+      itemCount: _recentSearches.length,
+      itemBuilder: (context, index) {
+        final search = _recentSearches[index];
+        return ListTile(
+          leading: const Icon(Icons.history),
+          title: Text(search),
+          onTap: () => _searchFromHistory(search),
+        );
+      },
+    );
   }
 
   Future<void> _addToPlaylist(LocalTrack track) async {
@@ -92,7 +157,10 @@ class _SearchScreenState extends State<SearchScreen> {
       },
     );
     if (selected != null) {
-      PlaylistsStore.instance.addTrack(selected, track);
+      final preparedTrack = await _musicService.prepareTrackForPlaylistAddition(
+        track,
+      );
+      PlaylistsStore.instance.addTrack(selected, preparedTrack);
       if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('Added to $selected')));
@@ -163,6 +231,7 @@ class _SearchScreenState extends State<SearchScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final query = _controller.text.trim();
     final tracks = _filteredTracks();
     return Column(
       children: [
@@ -199,25 +268,34 @@ class _SearchScreenState extends State<SearchScreen> {
               ),
             ),
             onChanged: (_) => setState(() {}),
+            onSubmitted: _recordSearch,
           ),
         ),
-        if (_loading) const LinearProgressIndicator(),
+        if (_loading && query.isNotEmpty) const LinearProgressIndicator(),
         Expanded(
-          child: _loading
-              ? const SizedBox.shrink()
-              : tracks.isEmpty
-              ? Center(
+          child: ListenableBuilder(
+            listenable: PlayerService.instance,
+            builder: (context, _) {
+              final bottomPadding = PlayerService.instance.contentBottomPadding;
+              if (query.isEmpty) return _buildRecentSearches(bottomPadding);
+              if (_loading) return const SizedBox.shrink();
+              if (tracks.isEmpty) {
+                return Center(
                   child: Text(
                     _tracks.isEmpty
                         ? 'No local music found'
                         : 'No local tracks match your search',
                   ),
-                )
-              : ListView.builder(
-                  itemCount: tracks.length,
-                  itemBuilder: (context, index) =>
-                      _trackRow(tracks[index], tracks),
-                ),
+                );
+              }
+              return ListView.builder(
+                padding: EdgeInsets.fromLTRB(16, 8, 16, bottomPadding),
+                itemCount: tracks.length,
+                itemBuilder: (context, index) =>
+                    _trackRow(tracks[index], tracks),
+              );
+            },
+          ),
         ),
       ],
     );
