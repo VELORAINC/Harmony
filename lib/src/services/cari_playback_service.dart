@@ -47,10 +47,7 @@ class CariPlaybackService extends ChangeNotifier {
   bool _isActive = false;
   bool _isSpeaking = false;
   bool _voicePaused = false;
-  bool _isPlayingSongs = false;
   bool _isStartingSongBatch = false;
-  bool _skipUpcomingSong = false;
-  bool _hasStartedCariSongs = false;
   bool _shuffle = false;
   bool _repeatCurrent = false;
   String? _currentVoiceFile;
@@ -60,53 +57,37 @@ class CariPlaybackService extends ChangeNotifier {
   int _songsPlayed = 0;
   int _songsListenedMoreThan30Seconds = 0;
   int _songsListenedLessThan30Seconds = 0;
-  int _songIndex = 0;
   Duration _currentSongListenPosition = Duration.zero;
-  bool _isFinishingSong = false;
+  String? _observedTrackKey;
   int? _lastGreetingIndex;
   int? _lastTransitionIndex;
   List<LocalTrack> _songBatch = [];
   Future<void>? _ratingsLoad;
-  _CariPlaybackSnapshot? _previousPlayback;
 
   bool get isActive => _isActive;
   bool get isSpeaking => _isSpeaking;
-  bool get isPlayingSongs => _isPlayingSongs;
-  bool get isPlaying =>
-      _isSpeaking || (_isPlayingSongs && PlayerService.instance.isPlaying);
+  bool get isPlayingSongs => _isActive && currentTrack != null;
+  bool get isPlaying {
+    final player = PlayerService.instance;
+    return player.currentTrack == null ? _isSpeaking : player.isPlaying;
+  }
   String get djName => 'Cari';
   bool get shuffle => _shuffle;
   bool get repeatCurrent => _repeatCurrent;
-  LocalTrack? get currentTrack =>
-      _isPlayingSongs && _songBatch.isNotEmpty ? _songBatch[_songIndex] : null;
+  LocalTrack? get currentTrack => PlayerService.instance.currentTrack;
 
   Future<void> activate() async {
     if (_isActive) return;
-    final player = PlayerService.instance;
-    final currentTrack = player.currentTrack;
-    _previousPlayback = currentTrack == null
-        ? null
-        : _CariPlaybackSnapshot(
-            queue: player.queue,
-            index: player.currentIndex,
-            position: player.position,
-            wasPlaying: player.isPlaying,
-            playlistName: player.currentPlaylistName,
-            playlistColor: player.currentPlaylistColor,
-          );
     _isActive = true;
     _phase = _CariPhase.greeting;
     _isSpeaking = false;
     _voicePaused = false;
-    _isPlayingSongs = false;
     _isStartingSongBatch = false;
-    _skipUpcomingSong = false;
-    _hasStartedCariSongs = false;
     _songsPlayed = 0;
     _songsListenedMoreThan30Seconds = 0;
     _songsListenedLessThan30Seconds = 0;
     _currentSongListenPosition = Duration.zero;
-    _isFinishingSong = false;
+    _observedTrackKey = null;
     _ratedThisSession.clear();
     notifyListeners();
 
@@ -124,7 +105,10 @@ class CariPlaybackService extends ChangeNotifier {
       await activate();
       return;
     }
-    if (_isSpeaking) {
+    final player = PlayerService.instance;
+    if (player.currentTrack != null) {
+      player.togglePlayPause();
+    } else if (_isSpeaking) {
       _voicePaused = true;
       _isSpeaking = false;
       await _voicePlayer.pause();
@@ -132,21 +116,15 @@ class CariPlaybackService extends ChangeNotifier {
       _voicePaused = false;
       _isSpeaking = true;
       await _voicePlayer.resume();
-    } else if (_isPlayingSongs) {
-      PlayerService.instance.togglePlayPause();
     }
     notifyListeners();
   }
 
   Future<void> next() async {
-    if (!_isActive || _isFinishingSong) return;
-    if (_isStartingSongBatch && !_isPlayingSongs) {
-      _skipUpcomingSong = true;
-      return;
-    }
-    if (_isPlayingSongs) {
-      _rateCurrentTrackAsSkipped();
-      await _finishSong();
+    if (!_isActive) return;
+    final player = PlayerService.instance;
+    if (player.queue.isNotEmpty) {
+      player.next(fromCari: true);
       return;
     }
     _voiceGeneration++;
@@ -158,8 +136,9 @@ class CariPlaybackService extends ChangeNotifier {
 
   Future<void> previous() async {
     if (!_isActive) return;
-    if (_isPlayingSongs) {
-      await PlayerService.instance.seek(Duration.zero);
+    final player = PlayerService.instance;
+    if (player.queue.isNotEmpty) {
+      player.previous(fromCari: true);
       return;
     }
     final voiceFile = _currentVoiceFile;
@@ -176,46 +155,41 @@ class CariPlaybackService extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> deactivate({bool restorePlayback = true}) async {
+  Future<void> deactivate() async {
     if (!_isActive) return;
     _voiceGeneration++;
     _isActive = false;
     _phase = _CariPhase.idle;
     _isSpeaking = false;
     _voicePaused = false;
-    _isPlayingSongs = false;
     _isStartingSongBatch = false;
-    _skipUpcomingSong = false;
     _songBatchGeneration++;
     try {
       await _voicePlayer.stop();
     } catch (_) {}
-    final snapshot = _previousPlayback;
-    _previousPlayback = null;
-    if (restorePlayback && _hasStartedCariSongs) {
-      await PlayerService.instance.restoreAfterCari(
-        queue: snapshot?.queue ?? const [],
-        index: snapshot?.index ?? 0,
-        position: snapshot?.position ?? Duration.zero,
-        wasPlaying: snapshot?.wasPlaying ?? false,
-        playlistName: snapshot?.playlistName,
-        playlistColor: snapshot?.playlistColor,
-      );
-    }
-    _hasStartedCariSongs = false;
     _songBatch = [];
     notifyListeners();
   }
 
-  Future<void> handleSongCompleted() => _finishSong();
+  void handleSongCompleted(LocalTrack? track, Duration position) {
+    if (!_isActive || track == null) return;
+    _recordFinishedTrack(track, position, wasSkipped: false);
+  }
+
+  void handleManualSkip(LocalTrack? track, Duration position) {
+    if (!_isActive || track == null) return;
+    _recordFinishedTrack(track, position, wasSkipped: true);
+  }
+
+  Future<void> continueAfterQueueEnd(LocalTrack? endedTrack) =>
+      _startSongBatch(endedTrack: endedTrack);
 
   void observeSongPosition(LocalTrack? track, Duration position) {
-    if (!_isActive || !_isPlayingSongs || track == null) return;
-    _syncSongIndex(track);
-    final currentTrack = this.currentTrack;
-    if (currentTrack == null ||
-        trackPathKey(track.path) != trackPathKey(currentTrack.path)) {
-      return;
+    if (!_isActive || track == null) return;
+    final trackKey = trackPathKey(track.path);
+    if (_observedTrackKey != trackKey) {
+      _observedTrackKey = trackKey;
+      _currentSongListenPosition = Duration.zero;
     }
     if (position > _currentSongListenPosition) {
       _currentSongListenPosition = position;
