@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:audio_service/audio_service.dart';
@@ -7,9 +9,12 @@ import 'package:xora/xora.dart';
 import 'package:harmony/src/screens/one/home_screen.dart';
 import 'package:harmony/src/screens/one/harmony_settings_screen.dart';
 import 'package:harmony/src/screens/one/playlists_screen.dart';
+import 'package:harmony/src/screens/one/player_screen.dart';
 import 'package:harmony/src/screens/one/search_screen.dart';
+import 'package:harmony/src/services/cari_playback_service.dart';
 import 'package:harmony/src/services/local_music_service.dart';
 import 'package:harmony/src/services/harmony_audio_handler.dart';
+import 'package:harmony/src/services/harmony_settings_store.dart';
 import 'package:harmony/src/services/player_service.dart';
 import 'package:harmony/src/services/playlists_store.dart';
 import 'package:harmony/src/shared/widgets/mini_player.dart';
@@ -17,6 +22,7 @@ import 'package:harmony/src/shared/widgets/mini_player.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await XoraThemeController.instance.init(defaultDark: true);
+  await HarmonySettingsStore.instance.load();
   if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
     await [
       Permission.audio,
@@ -96,6 +102,33 @@ class _HarmonyHomeState extends State<HarmonyHome> {
     );
   }
 
+  void _openCari() {
+    unawaited(CariPlaybackService.instance.activate());
+    Navigator.of(context).push(
+      PageRouteBuilder<void>(
+        opaque: false,
+        barrierColor: Colors.transparent,
+        transitionDuration: const Duration(milliseconds: 420),
+        reverseTransitionDuration: const Duration(milliseconds: 320),
+        pageBuilder: (context, animation, secondaryAnimation) =>
+            const PlayerScreen(isCari: true),
+        transitionsBuilder: (context, animation, secondaryAnimation, child) {
+          return SlideTransition(
+            position: Tween<Offset>(begin: const Offset(0, 1), end: Offset.zero)
+                .animate(
+                  CurvedAnimation(
+                    parent: animation,
+                    curve: Curves.easeOutCubic,
+                    reverseCurve: Curves.easeInCubic,
+                  ),
+                ),
+            child: child,
+          );
+        },
+      ),
+    );
+  }
+
   @override
   void initState() {
     super.initState();
@@ -125,66 +158,78 @@ class _HarmonyHomeState extends State<HarmonyHome> {
                     ? 'Search'
                     : 'Harmony',
                 backgroundColor: null,
+                avatarBorderColor: Colors.transparent,
                 avatar: const XoraIcon(XoraIcons.gear),
                 onAvatarTap: _openSettings,
               ),
-              bottomBar: GestureDetector(
-                onHorizontalDragUpdate: (details) {
-                  final pos = _pageController.position;
-                  final newPixels = (pos.pixels - details.delta.dx).clamp(
-                    pos.minScrollExtent,
-                    pos.maxScrollExtent,
-                  );
-                  pos.jumpTo(newPixels);
-                  final nearest = (newPixels / pos.viewportDimension)
-                      .round()
-                      .clamp(0, 2);
-                  if (nearest != _index) setState(() => _index = nearest);
-                },
-                onHorizontalDragEnd: (_) {
-                  final page = (_pageController.page ?? _index.toDouble())
-                      .round()
-                      .clamp(0, 2);
-                  _pageController.animateToPage(
-                    page,
-                    duration: const Duration(milliseconds: 250),
-                    curve: Curves.easeOutCubic,
-                  );
-                  setState(() => _index = page);
-                },
-                child: OneBottomBar(
-                  selectedIndex: _index.clamp(0, 2),
-                  selectedColor: Theme.of(context).colorScheme.primary,
-                  onTap: (i) {
-                    if (i >= 3) {
-                      _showCreatePlaylistDialog(context);
-                    } else {
-                      setState(() => _index = i);
-                      _pageController.animateToPage(
-                        i,
-                        duration: const Duration(milliseconds: 300),
-                        curve: Curves.easeOutCubic,
-                      );
-                    }
+              bottomBar: AnimatedBuilder(
+                animation: HarmonySettingsStore.instance,
+                builder: (context, _) => GestureDetector(
+                  onHorizontalDragUpdate: (details) {
+                    final pos = _pageController.position;
+                    final newPixels = (pos.pixels - details.delta.dx).clamp(
+                      pos.minScrollExtent,
+                      pos.maxScrollExtent,
+                    );
+                    pos.jumpTo(newPixels);
+                    final nearest = (newPixels / pos.viewportDimension)
+                        .round()
+                        .clamp(0, 2);
+                    if (nearest != _index) setState(() => _index = nearest);
                   },
-                  items: const [
-                    OneBottomBarItem(
-                      icon: XoraIcon(XoraIcons.home),
-                      label: 'Home',
-                    ),
-                    OneBottomBarItem(
-                      icon: XoraIcon(XoraIcons.music),
-                      label: 'Library',
-                    ),
-                    OneBottomBarItem(
-                      icon: XoraIcon(XoraIcons.magnifyingGlass),
-                      label: 'Search',
-                    ),
-                    OneBottomBarItem(
-                      icon: XoraIcon(XoraIcons.plus),
-                      label: '+',
-                    ),
-                  ],
+                  onHorizontalDragEnd: (_) {
+                    final page = (_pageController.page ?? _index.toDouble())
+                        .round()
+                        .clamp(0, 2);
+                    _pageController.animateToPage(
+                      page,
+                      duration: const Duration(milliseconds: 250),
+                      curve: Curves.easeOutCubic,
+                    );
+                    setState(() => _index = page);
+                  },
+                  child: OneBottomBar(
+                    selectedIndex: _index < 2 ? _index : _index + 1,
+                    selectedColor: Theme.of(context).colorScheme.primary,
+                    onTap: (i) {
+                      if (i >= 4) {
+                        _showCreatePlaylistDialog(context);
+                      } else if (i == 2) {
+                        _openCari();
+                      } else {
+                        final pageIndex = i > 2 ? i - 1 : i;
+                        setState(() => _index = pageIndex);
+                        _pageController.animateToPage(
+                          pageIndex,
+                          duration: const Duration(milliseconds: 300),
+                          curve: Curves.easeOutCubic,
+                        );
+                      }
+                    },
+                    items: [
+                      const OneBottomBarItem(
+                        icon: XoraIcon(XoraIcons.home),
+                        label: 'Home',
+                      ),
+                      const OneBottomBarItem(
+                        icon: XoraIcon(XoraIcons.music),
+                        label: 'Library',
+                      ),
+                      const OneBottomBarItem(
+                        icon: ImageIcon(AssetImage('assets/Icon-Cari.png')),
+                        label: 'Cari',
+                      ),
+                      const OneBottomBarItem(
+                        icon: XoraIcon(XoraIcons.magnifyingGlass),
+                        label: 'Search',
+                      ),
+                      if (HarmonySettingsStore.instance.showCreateButton)
+                        const OneBottomBarItem(
+                          icon: XoraIcon(XoraIcons.plus),
+                          label: '+',
+                        ),
+                    ],
+                  ),
                 ),
               ),
               child: PageView(
@@ -194,8 +239,8 @@ class _HarmonyHomeState extends State<HarmonyHome> {
               ),
             ),
             Positioned(
-              left: 12,
-              right: 12,
+              left: 5,
+              right: 5,
               bottom: 90,
               child: const MiniPlayer(),
             ),

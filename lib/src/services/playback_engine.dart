@@ -26,6 +26,8 @@ abstract class PlaybackEngine {
 
 typedef VoidCallback = void Function();
 
+const _equalizerBandFrequencies = [60.0, 250.0, 500.0, 1000.0, 4000.0, 14000.0];
+
 class EqualizerBandInfo {
   const EqualizerBandInfo({
     required this.index,
@@ -34,6 +36,51 @@ class EqualizerBandInfo {
     required this.maxDecibels,
     required this.gain,
   });
+
+  static const defaultBands = [
+    EqualizerBandInfo(
+      index: 0,
+      centerFrequency: 60,
+      minDecibels: -15,
+      maxDecibels: 15,
+      gain: 0,
+    ),
+    EqualizerBandInfo(
+      index: 1,
+      centerFrequency: 250,
+      minDecibels: -15,
+      maxDecibels: 15,
+      gain: 0,
+    ),
+    EqualizerBandInfo(
+      index: 2,
+      centerFrequency: 500,
+      minDecibels: -15,
+      maxDecibels: 15,
+      gain: 0,
+    ),
+    EqualizerBandInfo(
+      index: 3,
+      centerFrequency: 1000,
+      minDecibels: -15,
+      maxDecibels: 15,
+      gain: 0,
+    ),
+    EqualizerBandInfo(
+      index: 4,
+      centerFrequency: 4000,
+      minDecibels: -15,
+      maxDecibels: 15,
+      gain: 0,
+    ),
+    EqualizerBandInfo(
+      index: 5,
+      centerFrequency: 14000,
+      minDecibels: -15,
+      maxDecibels: 15,
+      gain: 0,
+    ),
+  ];
 
   final int index;
   final double centerFrequency;
@@ -119,7 +166,7 @@ class _JustAudioEngine implements PlaybackEngine {
   late final ja.AndroidEqualizer _equalizer;
   late final ja.AudioPlayer _player;
   String _preset = 'off';
-  List<double> _customGains = const [];
+  List<double> _customGains = List.filled(_equalizerBandFrequencies.length, 0);
   ja.AndroidEqualizerParameters? _parameters;
 
   @override
@@ -162,7 +209,7 @@ class _JustAudioEngine implements PlaybackEngine {
   @override
   Future<void> setEqualizer(String preset, {List<double>? gains}) async {
     _preset = preset;
-    if (gains != null) _customGains = List.unmodifiable(gains);
+    if (gains != null) _customGains = _normalizeCustomGains(gains);
     await _applyEqualizer();
   }
 
@@ -172,18 +219,38 @@ class _JustAudioEngine implements PlaybackEngine {
       _parameters = await _equalizer.parameters;
     }
     final parameters = _parameters;
-    if (parameters == null) return const [];
-    return parameters.bands
-        .map(
-          (band) => EqualizerBandInfo(
-            index: band.index,
-            centerFrequency: band.centerFrequency,
-            minDecibels: parameters.minDecibels,
-            maxDecibels: parameters.maxDecibels,
-            gain: band.gain,
-          ),
-        )
-        .toList(growable: false);
+    return List.generate(_equalizerBandFrequencies.length, (index) {
+      final frequency = _equalizerBandFrequencies[index];
+      return EqualizerBandInfo(
+        index: index,
+        centerFrequency: frequency,
+        minDecibels: parameters?.minDecibels ?? -15,
+        maxDecibels: parameters?.maxDecibels ?? 15,
+        gain: _preset == 'custom'
+            ? _customGains[index]
+            : _gainForFrequency(_preset, frequency),
+      );
+    }, growable: false);
+  }
+
+  List<double> _normalizeCustomGains(List<double> gains) {
+    if (gains.length == _equalizerBandFrequencies.length) {
+      return List.unmodifiable(gains);
+    }
+    if (gains.isEmpty) {
+      return List.filled(_equalizerBandFrequencies.length, 0);
+    }
+    return List.unmodifiable(
+      List.generate(_equalizerBandFrequencies.length, (index) {
+        final position =
+            index * (gains.length - 1) / (_equalizerBandFrequencies.length - 1);
+        final lowerIndex = position.floor();
+        final upperIndex = position.ceil();
+        final progress = position - lowerIndex;
+        return gains[lowerIndex] +
+            (gains[upperIndex] - gains[lowerIndex]) * progress;
+      }),
+    );
   }
 
   Future<void> _applyEqualizer() async {
@@ -195,9 +262,7 @@ class _JustAudioEngine implements PlaybackEngine {
     }
     for (var index = 0; index < parameters.bands.length; index++) {
       final band = parameters.bands[index];
-      final gain = _preset == 'custom'
-          ? (index < _customGains.length ? _customGains[index] : 0.0)
-          : _gainForFrequency(_preset, band.centerFrequency);
+      final gain = _gainForFrequency(_preset, band.centerFrequency);
       await band.setGain(
         gain.clamp(parameters.minDecibels, parameters.maxDecibels).toDouble(),
       );
@@ -210,6 +275,7 @@ class _JustAudioEngine implements PlaybackEngine {
       'bass' => const [
         (60.0, 5.0),
         (250.0, 3.0),
+        (500.0, 2.0),
         (1000.0, 0.0),
         (4000.0, -1.0),
         (14000.0, 0.0),
@@ -217,6 +283,7 @@ class _JustAudioEngine implements PlaybackEngine {
       'pop' => const [
         (60.0, -1.0),
         (250.0, 2.0),
+        (500.0, 3.0),
         (1000.0, 3.0),
         (4000.0, 2.0),
         (14000.0, -1.0),
@@ -224,6 +291,7 @@ class _JustAudioEngine implements PlaybackEngine {
       'rock' => const [
         (60.0, 4.0),
         (250.0, 2.0),
+        (500.0, 1.0),
         (1000.0, -1.0),
         (4000.0, 3.0),
         (14000.0, 4.0),
@@ -231,6 +299,7 @@ class _JustAudioEngine implements PlaybackEngine {
       'vocal' => const [
         (60.0, -3.0),
         (250.0, -1.0),
+        (500.0, 0.0),
         (1000.0, 2.0),
         (4000.0, 4.0),
         (14000.0, 2.0),
@@ -238,13 +307,19 @@ class _JustAudioEngine implements PlaybackEngine {
       'classical' => const [
         (60.0, 3.0),
         (250.0, 1.0),
+        (500.0, 1.0),
         (1000.0, 0.0),
         (4000.0, 2.0),
         (14000.0, 3.0),
       ],
+      'custom' => [
+        for (var index = 0; index < _equalizerBandFrequencies.length; index++)
+          (_equalizerBandFrequencies[index], _customGains[index]),
+      ],
       _ => const [
         (60.0, 0.0),
         (250.0, 0.0),
+        (500.0, 0.0),
         (1000.0, 0.0),
         (4000.0, 0.0),
         (14000.0, 0.0),

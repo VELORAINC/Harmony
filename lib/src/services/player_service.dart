@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:harmony/src/models/local_track.dart';
+import 'package:harmony/src/services/cari_playback_service.dart';
 import 'package:harmony/src/services/harmony_audio_handler.dart';
 import 'package:harmony/src/services/playback_engine.dart';
 import 'package:harmony/src/services/playback_queue.dart';
@@ -17,6 +18,15 @@ class PlayerService extends ChangeNotifier {
 
   void handleComplete() {
     if (_isCrossfading) return;
+    final cari = CariPlaybackService.instance;
+    if (cari.isActive && cari.isPlayingSongs) {
+      if (!_isPlaying) return;
+      _isPlaying = false;
+      _position = Duration.zero;
+      _publishMediaSession();
+      unawaited(cari.handleSongCompleted());
+      return;
+    }
     if (_queue.isEmpty) {
       _isPlaying = false;
       _publishMediaSession();
@@ -25,7 +35,7 @@ class PlayerService extends ChangeNotifier {
     }
     if (_repeatRemaining > 0) {
       _repeatRemaining--;
-      _playCurrent(resetRepeat: false);
+      _playCurrent(resetRepeat: false, fromCari: cari.isActive);
       return;
     }
     if (_queue.length <= 1) {
@@ -35,7 +45,7 @@ class PlayerService extends ChangeNotifier {
       return;
     }
     _index = _nextTrackIndex();
-    _playCurrent();
+    _playCurrent(fromCari: cari.isActive);
   }
 
   static final instance = PlayerService._();
@@ -61,7 +71,7 @@ class PlayerService extends ChangeNotifier {
   double _playbackSpeed = 1;
   String _equalizerPreset = 'off';
   List<double>? _equalizerGains;
-  List<EqualizerBandInfo> _equalizerBands = const [];
+  List<EqualizerBandInfo> _equalizerBands = EqualizerBandInfo.defaultBands;
   DateTime? _sleepTimerEndsAt;
   bool _isCrossfading = false;
   bool _isPreparingNext = false;
@@ -105,9 +115,26 @@ class PlayerService extends ChangeNotifier {
 
   LocalTrack? get currentTrack =>
       _queue.isEmpty ? null : _queue[_index.clamp(0, _queue.length - 1)];
+  double get contentBottomPadding => currentTrack == null ? 110 : 150;
   bool get isPlaying => _isPlaying;
   String get currentPlaylistName => _currentPlaylistName;
   Color? get currentPlaylistColor => _currentPlaylistColor;
+
+  void replaceTrackPaths(Map<String, LocalTrack> replacements) {
+    if (replacements.isEmpty) return;
+    var changed = false;
+    _queue = _queue.map((track) {
+      final replacement = replacements[trackPathKey(track.path)];
+      if (replacement == null) return track;
+      changed = true;
+      return replacement;
+    }).toList();
+    if (!changed) return;
+    _invalidatePreparedTrack();
+    RecentTracksService.instance.replaceTrackPaths(replacements);
+    _publishMediaSession(updateMedia: true);
+    notifyListeners();
+  }
 
   Future<void> _loadPreferences() async {
     final preferences = await SharedPreferences.getInstance();
@@ -125,6 +152,7 @@ class PlayerService extends ChangeNotifier {
       _primary.setEqualizer(_equalizerPreset, gains: _equalizerGains),
       _secondary.setEqualizer(_equalizerPreset, gains: _equalizerGains),
     ]);
+    _equalizerBands = await _primary.getEqualizerBands();
     notifyListeners();
   }
 
@@ -222,17 +250,37 @@ class PlayerService extends ChangeNotifier {
     _audioHandler = handler;
     handler.onPlayRequested = _playFromSystem;
     handler.onPauseRequested = _pauseFromSystem;
-    handler.onNextRequested = () async => next();
-    handler.onPreviousRequested = () async => previous();
+    handler.onNextRequested = () async {
+      if (CariPlaybackService.instance.isActive) {
+        await CariPlaybackService.instance.next();
+      } else {
+        next();
+      }
+    };
+    handler.onPreviousRequested = () async {
+      if (CariPlaybackService.instance.isActive) {
+        await CariPlaybackService.instance.previous();
+      } else {
+        previous();
+      }
+    };
     handler.onSeekRequested = seek;
     _publishMediaSession(updateMedia: true);
   }
 
   Future<void> _playFromSystem() async {
+    if (CariPlaybackService.instance.isActive) {
+      await CariPlaybackService.instance.togglePlayback();
+      return;
+    }
     if (currentTrack != null && !_isPlaying) togglePlay();
   }
 
   Future<void> _pauseFromSystem() async {
+    if (CariPlaybackService.instance.isActive) {
+      await CariPlaybackService.instance.togglePlayback();
+      return;
+    }
     if (_isPlaying) togglePlay();
   }
 
@@ -251,31 +299,119 @@ class PlayerService extends ChangeNotifier {
     );
   }
 
-  Future<void> _playCurrent({bool resetRepeat = true}) async {
+  Future<void> _playCurrent({
+    bool resetRepeat = true,
+    bool fromCari = false,
+    bool fastStart = false,
+    Duration startPosition = Duration.zero,
+    bool startPlaying = true,
+  }) async {
     final generation = ++_playGeneration;
+    if (!fromCari && CariPlaybackService.instance.isActive) {
+      await CariPlaybackService.instance.deactivate(restorePlayback: false);
+    }
+    if (generation != _playGeneration) return;
     if (resetRepeat) _repeatRemaining = _repeatCount;
     final track = currentTrack;
     if (track == null || !isLocalTrackPath(track.path)) return;
     _isPlaying = false;
+    _position = startPosition;
+    _duration = fastStart && track.durationMs > 0
+        ? Duration(milliseconds: track.durationMs)
+        : Duration.zero;
     _publishMediaSession();
-    await _cancelCrossfade();
-    if (generation != _playGeneration) return;
-    await _primary.stop();
+    if (_isCrossfading ||
+        _crossfadeTimer != null ||
+        _plannedNextIndex != null ||
+        _preparedNextIndex != null ||
+        _isPreparingNext) {
+      await _cancelCrossfade();
+    }
     if (generation != _playGeneration) return;
     await _primary.prepare(track.path, volume: 1);
     if (generation != _playGeneration) return;
-    await _primary.setSpeed(_playbackSpeed);
-    await _primary.setEqualizer(_equalizerPreset, gains: _equalizerGains);
-    _equalizerBands = await _primary.getEqualizerBands();
+    if (fastStart) {
+      await _primary.setSpeed(_playbackSpeed);
+      if (generation != _playGeneration) return;
+    } else {
+      await _primary.setSpeed(_playbackSpeed);
+      await _primary.setEqualizer(_equalizerPreset, gains: _equalizerGains);
+      _equalizerBands = await _primary.getEqualizerBands();
+      if (generation != _playGeneration) return;
+    }
+    if (!fastStart) {
+      _duration = await _primary.getDuration() ?? Duration.zero;
+      _position = startPosition > _duration ? _duration : startPosition;
+    }
+    if (_position > Duration.zero) await _primary.seek(_position);
     if (generation != _playGeneration) return;
-    await _primary.play();
-    _position = Duration.zero;
-    _duration = await _primary.getDuration() ?? Duration.zero;
-    _isPlaying = true;
-    _startPolling();
-    RecentTracksService.instance.record(track);
+    if (startPlaying) {
+      await _primary.play();
+      _isPlaying = true;
+      _startPolling();
+      RecentTracksService.instance.record(track);
+    } else {
+      _isPlaying = false;
+      _pollTimer?.cancel();
+    }
     _publishMediaSession(updateMedia: true);
     notifyListeners();
+    if (fastStart) unawaited(_refreshDuration(generation));
+  }
+
+  Future<void> _refreshDuration(int generation) async {
+    try {
+      final duration = await _primary.getDuration();
+      if (generation != _playGeneration || duration == null) return;
+      _duration = duration;
+      _publishMediaSession();
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> playCariQueue(
+    List<LocalTrack> tracks, {
+    int startIndex = 0,
+  }) async {
+    _queue = tracks.where((track) => isLocalTrackPath(track.path)).toList();
+    if (_queue.isEmpty) return;
+    _index = startIndex.clamp(0, _queue.length - 1).toInt();
+    _currentPlaylistName = 'Cari';
+    _currentPlaylistColor = const Color(0xFF4A0018);
+    await _playCurrent(fromCari: true, fastStart: true);
+  }
+
+  Future<void> restoreAfterCari({
+    required List<LocalTrack> queue,
+    required int index,
+    required Duration position,
+    required bool wasPlaying,
+    String? playlistName,
+    Color? playlistColor,
+  }) async {
+    if (queue.isEmpty) {
+      ++_playGeneration;
+      await _cancelCrossfade();
+      await _primary.stop();
+      _queue = [];
+      _index = 0;
+      _position = Duration.zero;
+      _duration = Duration.zero;
+      _isPlaying = false;
+      _pollTimer?.cancel();
+      _publishMediaSession(updateMedia: true);
+      notifyListeners();
+      return;
+    }
+    _queue = List.of(queue);
+    _index = index.clamp(0, _queue.length - 1).toInt();
+    _currentPlaylistName = playlistName ?? _currentPlaylistName;
+    _currentPlaylistColor = playlistColor;
+    await _playCurrent(
+      fromCari: true,
+      startPosition: position,
+      startPlaying: wasPlaying,
+    );
   }
 
   Future<void> _cancelCrossfade() async {
@@ -367,6 +503,10 @@ class PlayerService extends ChangeNotifier {
       final duration = await _primary.getDuration();
       if (position != null) _position = position;
       if (duration != null) _duration = duration;
+      final cari = CariPlaybackService.instance;
+      if (cari.isActive && cari.isPlayingSongs) {
+        cari.observeSongPosition(currentTrack, _position);
+      }
       await _maybeCrossfade();
       _publishMediaSession();
       notifyListeners();
@@ -565,10 +705,10 @@ class PlayerService extends ChangeNotifier {
     notifyListeners();
   }
 
-  void next() {
+  void next({bool fromCari = false}) {
     if (_queue.isEmpty) return;
-    _index = _nextTrackIndex();
-    _playCurrent();
+    _index = fromCari ? (_index + 1) % _queue.length : _nextTrackIndex();
+    _playCurrent(fromCari: fromCari);
   }
 
   void previous() {
