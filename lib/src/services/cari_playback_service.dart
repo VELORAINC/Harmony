@@ -1,11 +1,9 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:math';
-import 'dart:ui' show Color;
 
 import 'package:audioplayers/audioplayers.dart' as ap;
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter/services.dart';
 
 import 'package:harmony/src/models/local_track.dart';
 import 'package:harmony/src/services/local_music_service.dart';
@@ -16,7 +14,6 @@ enum _CariPhase { idle, greeting, songs, transition }
 class CariPlaybackService extends ChangeNotifier {
   CariPlaybackService._() {
     _voicePlayer.onPlayerComplete.listen((_) => _onVoiceComplete());
-    unawaited(_loadRatings());
   }
 
   static final instance = CariPlaybackService._();
@@ -27,6 +24,11 @@ class CariPlaybackService extends ChangeNotifier {
     'cari_saludo_03.mp3',
     'cari_saludo_04.mp3',
     'cari_saludo_05.mp3',
+    'cari_saludo_06.mp3',
+    'cari_saludo_07.mp3',
+    'cari_saludo_08.mp3',
+    'cari_saludo_09.mp3',
+    'cari_saludo_10.mp3',
   ];
   static const _transitions = [
     'cari_transicion_01.mp3',
@@ -34,47 +36,64 @@ class CariPlaybackService extends ChangeNotifier {
     'cari_transicion_03.mp3',
     'cari_transicion_04.mp3',
     'cari_transicion_05.mp3',
+    'cari_transicion_06.mp3',
+    'cari_transicion_07.mp3',
+    'cari_transicion_08.mp3',
+    'cari_transicion_09.mp3',
+    'cari_transicion_10.mp3',
+    'cari_transicion_11.mp3',
+    'cari_transicion_12.mp3',
+    'cari_transicion_13.mp3',
+    'cari_transicion_14.mp3',
+    'cari_transicion_15.mp3',
+    'cari_transicion_16.mp3',
+    'cari_transicion_17.mp3',
+    'cari_transicion_18.mp3',
+    'cari_transicion_19.mp3',
+    'cari_transicion_20.mp3',
+    'cari_transicion_21.mp3',
+    'cari_transicion_22.mp3',
+    'cari_transicion_23.mp3',
+    'cari_transicion_24.mp3',
+    'cari_transicion_25.mp3',
   ];
-  static const _ratingPreference = 'cari_track_ratings_v1';
-  static const _likedAfter = Duration(seconds: 30);
-
   final ap.AudioPlayer _voicePlayer = ap.AudioPlayer();
   final Random _random = Random();
-  final Map<String, int> _ratings = {};
-  final Set<String> _ratedThisSession = {};
-  final List<String> _recentTrackKeys = [];
 
   bool _isActive = false;
   bool _isSpeaking = false;
   bool _voicePaused = false;
-  bool _isStartingSongBatch = false;
-  bool _shuffle = false;
+  final bool _shuffle = true;
   bool _repeatCurrent = false;
   String? _currentVoiceFile;
   _CariPhase _phase = _CariPhase.idle;
   int _voiceGeneration = 0;
-  int _songBatchGeneration = 0;
-  int _songsPlayed = 0;
-  int _songsListenedMoreThan30Seconds = 0;
-  int _songsListenedLessThan30Seconds = 0;
-  Duration _currentSongListenPosition = Duration.zero;
-  String? _observedTrackKey;
+  int _cycleGeneration = 0;
+  int _songsAdvanced = 0;
+  int _cycleIndex = 0;
+  bool _advancePending = false;
+  List<LocalTrack> _cycleTracks = [];
   int? _lastGreetingIndex;
   int? _lastTransitionIndex;
-  List<LocalTrack> _songBatch = [];
-  Future<void>? _ratingsLoad;
+  Future<Set<String>>? _voiceAssetPathsLoad;
 
   bool get isActive => _isActive;
   bool get isSpeaking => _isSpeaking;
-  bool get isPlayingSongs => _isActive && currentTrack != null;
-  bool get isPlaying {
-    final player = PlayerService.instance;
-    return player.currentTrack == null ? _isSpeaking : player.isPlaying;
-  }
+  bool get isPlayingSongs =>
+      _isActive && _phase == _CariPhase.songs && _cycleTracks.isNotEmpty;
+  bool get isPlaying => _isSpeaking
+      ? !_voicePaused
+      : currentTrack == null
+      ? false
+      : PlayerService.instance.isPlaying;
+
   String get djName => 'Cari';
   bool get shuffle => _shuffle;
   bool get repeatCurrent => _repeatCurrent;
-  LocalTrack? get currentTrack => PlayerService.instance.currentTrack;
+  LocalTrack? get currentTrack =>
+      isPlayingSongs ? PlayerService.instance.currentTrack : null;
+  List<LocalTrack> get queue => List.unmodifiable(_cycleTracks);
+  int get currentQueueIndex => _cycleIndex;
 
   Future<void> activate() async {
     if (_isActive) return;
@@ -82,20 +101,29 @@ class CariPlaybackService extends ChangeNotifier {
     _phase = _CariPhase.greeting;
     _isSpeaking = false;
     _voicePaused = false;
-    _isStartingSongBatch = false;
-    _songsPlayed = 0;
-    _songsListenedMoreThan30Seconds = 0;
-    _songsListenedLessThan30Seconds = 0;
-    _currentSongListenPosition = Duration.zero;
-    _observedTrackKey = null;
-    _ratedThisSession.clear();
+    _cycleGeneration++;
+    _cycleTracks = [];
+    _cycleIndex = 0;
+    _songsAdvanced = 0;
+    _advancePending = false;
+    final greetingGeneration = ++_voiceGeneration;
     notifyListeners();
 
-    unawaited(_loadRatings());
+    await PlayerService.instance.pauseForCariVoice();
+    if (!_isActive || greetingGeneration != _voiceGeneration) return;
     unawaited(
       LocalMusicService.instance.scan().catchError((_) => <LocalTrack>[]),
     );
-    final greetingIndex = _randomIndex(_greetings.length, _lastGreetingIndex);
+    final availableGreetings = await _availableVoiceIndexes(_greetings);
+    if (!_isActive || greetingGeneration != _voiceGeneration) return;
+    if (availableGreetings.isEmpty) {
+      await _continueAfterVoice(_CariPhase.greeting);
+      return;
+    }
+    final greetingIndex = _randomIndexFrom(
+      availableGreetings,
+      _lastGreetingIndex,
+    );
     _lastGreetingIndex = greetingIndex;
     await _playVoice(_greetings[greetingIndex], _CariPhase.greeting);
   }
@@ -105,10 +133,7 @@ class CariPlaybackService extends ChangeNotifier {
       await activate();
       return;
     }
-    final player = PlayerService.instance;
-    if (player.currentTrack != null) {
-      player.togglePlayPause();
-    } else if (_isSpeaking) {
+    if (_isSpeaking) {
       _voicePaused = true;
       _isSpeaking = false;
       await _voicePlayer.pause();
@@ -116,37 +141,49 @@ class CariPlaybackService extends ChangeNotifier {
       _voicePaused = false;
       _isSpeaking = true;
       await _voicePlayer.resume();
+    } else if (currentTrack != null) {
+      PlayerService.instance.togglePlayPause();
     }
     notifyListeners();
   }
 
   Future<void> next() async {
     if (!_isActive) return;
+    if (_isSpeaking ||
+        _voicePaused ||
+        _phase == _CariPhase.greeting ||
+        _phase == _CariPhase.transition) {
+      final phase = _phase;
+      _voiceGeneration++;
+      _isSpeaking = false;
+      _voicePaused = false;
+      await _voicePlayer.stop();
+      await _continueAfterVoice(phase);
+      return;
+    }
     final player = PlayerService.instance;
-    if (player.queue.isNotEmpty) {
+    if (_cycleTracks.isNotEmpty && player.queue.isNotEmpty) {
       player.next(fromCari: true);
       return;
     }
-    _voiceGeneration++;
-    await _voicePlayer.stop();
-    _isSpeaking = false;
-    _voicePaused = false;
-    await _startSongBatch();
+    await _startNewCycle();
   }
 
   Future<void> previous() async {
     if (!_isActive) return;
-    final player = PlayerService.instance;
-    if (player.queue.isNotEmpty) {
-      player.previous(fromCari: true);
+    if (_phase == _CariPhase.greeting || _phase == _CariPhase.transition) {
+      if ((_isSpeaking || _voicePaused) && _currentVoiceFile != null) {
+        await _playVoice(_currentVoiceFile!, _phase);
+      }
       return;
     }
-    final voiceFile = _currentVoiceFile;
-    if (voiceFile != null) await _playVoice(voiceFile, _phase);
-  }
-
-  void toggleShuffle() {
-    _shuffle = !_shuffle;
+    if (_cycleTracks.isEmpty) return;
+    _cycleIndex = (_cycleIndex - 1 + _cycleTracks.length) % _cycleTracks.length;
+    PlayerService.instance.playCariTrack(
+      _cycleTracks,
+      _cycleTracks[_cycleIndex],
+      cycleIndex: _cycleIndex,
+    );
     notifyListeners();
   }
 
@@ -158,45 +195,59 @@ class CariPlaybackService extends ChangeNotifier {
   Future<void> deactivate() async {
     if (!_isActive) return;
     _voiceGeneration++;
+    _cycleGeneration++;
     _isActive = false;
     _phase = _CariPhase.idle;
     _isSpeaking = false;
     _voicePaused = false;
-    _isStartingSongBatch = false;
-    _songBatchGeneration++;
+    _cycleTracks = [];
+    _cycleIndex = 0;
+    _songsAdvanced = 0;
+    _advancePending = false;
     try {
       await _voicePlayer.stop();
     } catch (_) {}
-    _songBatch = [];
     notifyListeners();
   }
 
-  void handleSongCompleted(LocalTrack? track, Duration position) {
-    if (!_isActive || track == null) return;
-    _recordFinishedTrack(track, position, wasSkipped: false);
+  void handleSongCompleted(LocalTrack? track) {
+    _reportTrackAdvance(track);
   }
 
-  void handleManualSkip(LocalTrack? track, Duration position) {
-    if (!_isActive || track == null) return;
-    _recordFinishedTrack(track, position, wasSkipped: true);
+  void handleManualSkip(LocalTrack? track) {
+    _reportTrackAdvance(track);
   }
 
-  Future<void> continueAfterQueueEnd(LocalTrack? endedTrack) =>
-      _startSongBatch(endedTrack: endedTrack);
+  void _reportTrackAdvance(LocalTrack? track) {
+    if (!_isActive || track == null || !isPlayingSongs) return;
+    _advancePending = true;
+  }
 
-  void observeSongPosition(LocalTrack? track, Duration position) {
-    if (!_isActive || track == null) return;
-    final trackKey = trackPathKey(track.path);
-    if (_observedTrackKey != trackKey) {
-      _observedTrackKey = trackKey;
-      _currentSongListenPosition = Duration.zero;
+  Future<void> advanceAfterTrack(LocalTrack? referenceTrack) async {
+    if (!_isActive || !_advancePending) return;
+    _advancePending = false;
+    if (_isSpeaking || _voicePaused) return;
+    if (_cycleTracks.isEmpty) {
+      await _startNewCycle();
+      return;
     }
-    if (position > _currentSongListenPosition) {
-      _currentSongListenPosition = position;
+    if (referenceTrack != null &&
+        trackPathKey(referenceTrack.path) !=
+            trackPathKey(_cycleTracks[_cycleIndex].path)) {
+      return;
     }
-    if (_currentSongListenPosition > _likedAfter) {
-      _recordRating(track, liked: true);
+    _songsAdvanced++;
+    if (_songsAdvanced >= 5) {
+      await _playRandomTransition();
+      return;
     }
+    _cycleIndex = (_cycleIndex + 1) % _cycleTracks.length;
+    PlayerService.instance.playCariTrack(
+      _cycleTracks,
+      _cycleTracks[_cycleIndex],
+      cycleIndex: _cycleIndex,
+    );
+    notifyListeners();
   }
 
   Future<void> _playVoice(String file, _CariPhase phase) async {
@@ -208,7 +259,10 @@ class CariPlaybackService extends ChangeNotifier {
     notifyListeners();
     if (!_isActive || generation != _voiceGeneration) return;
     try {
+      await PlayerService.instance.pauseForCariVoice();
+      if (!_isActive || generation != _voiceGeneration) return;
       await _voicePlayer.stop();
+      if (!_isActive || generation != _voiceGeneration) return;
       await _voicePlayer.play(
         ap.AssetSource('cari_voice/$file'),
         ctx: ap.AudioContextConfig(
@@ -239,253 +293,108 @@ class CariPlaybackService extends ChangeNotifier {
 
   Future<void> _continueAfterVoice(_CariPhase phase) async {
     if (!_isActive) return;
-    if (phase == _CariPhase.greeting) {
-      await _startSongBatch();
-    }
+    if (phase != _CariPhase.greeting && phase != _CariPhase.transition) return;
+    _cycleTracks = [];
+    _cycleIndex = 0;
+    _songsAdvanced = 0;
+    _advancePending = false;
+    _phase = _CariPhase.songs;
+    notifyListeners();
+    await _startNewCycle();
   }
 
-  Future<void> _startSongBatch() async {
-    if (!_isActive || _isStartingSongBatch) return;
-    _isStartingSongBatch = true;
-    final generation = ++_songBatchGeneration;
-    try {
-      await _loadRatings();
-      if (!_isActive || generation != _songBatchGeneration) return;
-      var tracks = LocalMusicService.instance.libraryTracks.value
-          .where((track) => isLocalTrackPath(track.path))
-          .toList();
-      if (tracks.isEmpty) {
-        try {
-          tracks = (await LocalMusicService.instance.scan())
-              .where((track) => isLocalTrackPath(track.path))
-              .toList();
-        } catch (_) {}
-      }
-      if (!_isActive || generation != _songBatchGeneration) return;
-      if (tracks.isEmpty) {
-        _skipUpcomingSong = false;
-        _isPlayingSongs = false;
-        _isSpeaking = false;
-        _phase = _CariPhase.songs;
-        notifyListeners();
-        return;
-      }
-      _songBatch = _chooseSongBatch(tracks);
-      _songIndex = 0;
-      _songsPlayed = 0;
-      _songsListenedMoreThan30Seconds = 0;
-      _songsListenedLessThan30Seconds = 0;
-      _isPlayingSongs = true;
-      _phase = _CariPhase.songs;
+  Future<void> _startNewCycle() async {
+    if (!_isActive || _isSpeaking || _voicePaused) return;
+    final generation = ++_cycleGeneration;
+    final tracks = await _libraryTracks();
+    if (!_isActive || generation != _cycleGeneration) return;
+    _cycleTracks = _createCycle(tracks);
+    _cycleIndex = 0;
+    _songsAdvanced = 0;
+    _advancePending = false;
+    if (_cycleTracks.isEmpty) {
       notifyListeners();
-      if (_skipUpcomingSong) {
-        _skipUpcomingSong = false;
-        await _finishSong();
-      } else {
-        await _playSongAtCurrentIndex();
-      }
-    } finally {
-      if (generation == _songBatchGeneration) _isStartingSongBatch = false;
-    }
-  }
-
-  Future<void> _playSongAtCurrentIndex() async {
-    if (!_isActive || _songBatch.isEmpty) return;
-    final track = _songBatch[_songIndex];
-    if (!_hasStartedCariSongs) {
-      final player = PlayerService.instance;
-      if (player.currentTrack != null && player.currentPlaylistName != 'Cari') {
-        _previousPlayback = _CariPlaybackSnapshot(
-          queue: player.queue,
-          index: player.currentIndex,
-          position: player.position,
-          wasPlaying: player.isPlaying,
-          playlistName: player.currentPlaylistName,
-          playlistColor: player.currentPlaylistColor,
-        );
-      }
-      _hasStartedCariSongs = true;
-    }
-    _currentSongListenPosition = Duration.zero;
-    _rememberTrack(track);
-    await PlayerService.instance.playCariQueue(
-      _songBatch,
-      startIndex: _songIndex,
-    );
-  }
-
-  Future<void> _finishSong() async {
-    if (!_isActive || !_isPlayingSongs || _isFinishingSong) return;
-    _isFinishingSong = true;
-    try {
-      final player = PlayerService.instance;
-      final currentTrack = player.currentTrack;
-      if (currentTrack != null) _syncSongIndex(currentTrack);
-      final position = player.position;
-      if (player.isPlaying && position > _currentSongListenPosition) {
-        _currentSongListenPosition = position;
-      }
-      if (_currentSongListenPosition > _likedAfter) {
-        _songsListenedMoreThan30Seconds++;
-      } else if (_currentSongListenPosition < _likedAfter) {
-        _songsListenedLessThan30Seconds++;
-      }
-      _songsPlayed++;
-      final shouldPlayTransition =
-          (_songsPlayed >= 5 && _songsListenedMoreThan30Seconds >= 2) ||
-          (_songsPlayed >= 3 && _songsListenedLessThan30Seconds >= 2);
-      if (shouldPlayTransition) {
-        final transitionIndex = _randomIndex(
-          _transitions.length,
-          _lastTransitionIndex,
-        );
-        _lastTransitionIndex = transitionIndex;
-        await _startSongBatch();
-        if (_isActive && _isPlayingSongs) {
-          unawaited(
-            _playVoice(_transitions[transitionIndex], _CariPhase.transition),
-          );
-        }
-        return;
-      }
-      _songIndex = (_songIndex + 1) % _songBatch.length;
-      PlayerService.instance.next(fromCari: true);
-    } finally {
-      _isFinishingSong = false;
-    }
-  }
-
-  List<LocalTrack> _chooseSongBatch(List<LocalTrack> tracks) {
-    final batch = <LocalTrack>[];
-    while (batch.length < 5) {
-      var candidates = tracks.where((track) {
-        final key = trackPathKey(track.path);
-        return !batch.any((selected) => trackPathKey(selected.path) == key) &&
-            !_recentTrackKeys.contains(key);
-      }).toList();
-      if (candidates.isEmpty) {
-        candidates = tracks.where((track) {
-          return !batch.any(
-            (selected) =>
-                trackPathKey(selected.path) == trackPathKey(track.path),
-          );
-        }).toList();
-      }
-      if (candidates.isEmpty) candidates = tracks;
-      final picked = _weightedPick(candidates);
-      if (picked == null) break;
-      batch.add(picked);
-    }
-    return batch;
-  }
-
-  LocalTrack? _weightedPick(List<LocalTrack> candidates) {
-    if (candidates.isEmpty) return null;
-    final weights = candidates.map((track) {
-      final rating = _ratings[trackPathKey(track.path)] ?? 0;
-      if (rating > 0) return 1.0 + min(rating, 5) * (_shuffle ? 2 : 1.5);
-      if (rating < 0) return (_shuffle ? 0.1 : 0.25) / min(rating.abs(), 5);
-      return 1.0;
-    }).toList();
-    final totalWeight = weights.fold<double>(
-      0,
-      (total, weight) => total + weight,
-    );
-    var value = _random.nextDouble() * totalWeight;
-    for (var index = 0; index < candidates.length; index++) {
-      value -= weights[index];
-      if (value <= 0) return candidates[index];
-    }
-    return candidates.last;
-  }
-
-  void _rateCurrentTrackAsSkipped() {
-    final player = PlayerService.instance;
-    final track = player.currentTrack;
-    if (track == null || _ratedThisSession.contains(trackPathKey(track.path))) {
       return;
     }
-    if (player.isPlaying && player.position > _currentSongListenPosition) {
-      _currentSongListenPosition = player.position;
-    }
-    if (_currentSongListenPosition < _likedAfter) {
-      _recordRating(track, liked: false);
-    }
-  }
-
-  void _syncSongIndex(LocalTrack track) {
-    final index = _songBatch.indexWhere(
-      (song) => trackPathKey(song.path) == trackPathKey(track.path),
+    _phase = _CariPhase.songs;
+    notifyListeners();
+    PlayerService.instance.playCariTrack(
+      _cycleTracks,
+      _cycleTracks.first,
+      cycleIndex: 0,
     );
-    if (index < 0 || index == _songIndex) return;
-    _songIndex = index;
-    _currentSongListenPosition = Duration.zero;
   }
 
-  void _recordRating(LocalTrack track, {required bool liked}) {
-    final key = trackPathKey(track.path);
-    if (!_ratedThisSession.add(key)) return;
-    final rating = _ratings[key] ?? 0;
-    _ratings[key] = (rating + (liked ? 1 : -1)).clamp(-5, 5).toInt();
-    unawaited(_saveRatings());
-  }
-
-  void _rememberTrack(LocalTrack track) {
-    final key = trackPathKey(track.path);
-    _recentTrackKeys.remove(key);
-    _recentTrackKeys.add(key);
-    if (_recentTrackKeys.length > 20) _recentTrackKeys.removeAt(0);
-  }
-
-  Future<void> _loadRatings() => _ratingsLoad ??= _readRatings();
-
-  Future<void> _readRatings() async {
-    try {
-      final preferences = await SharedPreferences.getInstance();
-      final encoded = preferences.getString(_ratingPreference);
-      if (encoded == null) return;
-      final decoded = jsonDecode(encoded);
-      if (decoded is! Map) return;
-      for (final entry in decoded.entries) {
-        final rating = int.tryParse(entry.value.toString());
-        if (rating != null) {
-          _ratings[entry.key.toString()] = rating.clamp(-5, 5).toInt();
-        }
-      }
-    } catch (_) {}
-  }
-
-  Future<void> _saveRatings() async {
-    try {
-      final preferences = await SharedPreferences.getInstance();
-      await preferences.setString(_ratingPreference, jsonEncode(_ratings));
-    } catch (_) {}
-  }
-
-  int _randomIndex(int length, int? previous) {
-    if (length <= 1) return 0;
-    var index = _random.nextInt(length);
-    while (index == previous) {
-      index = _random.nextInt(length);
+  List<LocalTrack> _createCycle(List<LocalTrack> tracks) {
+    final available = uniqueTracksByPath(
+      tracks.where((track) => isLocalTrackPath(track.path)).toList(),
+    );
+    if (available.isEmpty) return [];
+    available.shuffle(_random);
+    final cycle = available.take(5).toList();
+    while (cycle.length < 5) {
+      cycle.add(available[_random.nextInt(available.length)]);
     }
-    return index;
+    return cycle;
   }
-}
 
-class _CariPlaybackSnapshot {
-  const _CariPlaybackSnapshot({
-    required this.queue,
-    required this.index,
-    required this.position,
-    required this.wasPlaying,
-    required this.playlistName,
-    required this.playlistColor,
-  });
+  Future<List<LocalTrack>> _libraryTracks() async {
+    var tracks = uniqueTracksByPath(
+      LocalMusicService.instance.libraryTracks.value
+          .where((track) => isLocalTrackPath(track.path))
+          .toList(),
+    );
+    if (tracks.isEmpty) {
+      try {
+        tracks = uniqueTracksByPath(
+          (await LocalMusicService.instance.scan())
+              .where((track) => isLocalTrackPath(track.path))
+              .toList(),
+        );
+      } catch (_) {}
+    }
+    return tracks;
+  }
 
-  final List<LocalTrack> queue;
-  final int index;
-  final Duration position;
-  final bool wasPlaying;
-  final String playlistName;
-  final Color? playlistColor;
+  Future<List<int>> _availableVoiceIndexes(List<String> files) async {
+    final assetPaths = await (_voiceAssetPathsLoad ??= _loadVoiceAssetPaths());
+    return [
+      for (var index = 0; index < files.length; index++)
+        if (assetPaths.contains('assets/cari_voice/${files[index]}')) index,
+    ];
+  }
+
+  Future<Set<String>> _loadVoiceAssetPaths() async {
+    try {
+      final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
+      return manifest.listAssets().toSet();
+    } catch (_) {
+      return <String>{};
+    }
+  }
+
+  Future<void> _playRandomTransition() async {
+    final generation = ++_voiceGeneration;
+    _phase = _CariPhase.transition;
+    notifyListeners();
+    final availableTransitions = await _availableVoiceIndexes(_transitions);
+    if (!_isActive || generation != _voiceGeneration) return;
+    if (availableTransitions.isEmpty) {
+      await _continueAfterVoice(_CariPhase.transition);
+      return;
+    }
+    final transitionIndex = _randomIndexFrom(
+      availableTransitions,
+      _lastTransitionIndex,
+    );
+    _lastTransitionIndex = transitionIndex;
+    await _playVoice(_transitions[transitionIndex], _CariPhase.transition);
+  }
+
+  int _randomIndexFrom(List<int> indexes, int? previous) {
+    final candidates = indexes.length > 1
+        ? indexes.where((index) => index != previous).toList()
+        : indexes;
+    return candidates[_random.nextInt(candidates.length)];
+  }
 }
