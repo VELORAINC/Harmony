@@ -4,11 +4,10 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
-import 'package:path/path.dart' as p;
 
 import 'package:harmony/src/models/local_track.dart';
-import 'package:harmony/src/services/cover_storage.dart';
 import 'package:harmony/src/services/favorites_store.dart';
+import 'package:harmony/src/services/local_music_service.dart';
 import 'package:harmony/src/services/player_service.dart';
 import 'package:harmony/src/services/playlists_store.dart';
 import 'package:harmony/src/shared/utils/cover_color.dart';
@@ -136,7 +135,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
     try {
       final result = await FilePicker.platform.pickFiles(
         type: FileType.image,
-        withData: true,
+        withData: kIsWeb,
       );
       final file = result?.files.isNotEmpty == true
           ? result!.files.first
@@ -149,17 +148,10 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
         if (bytes == null) throw StateError('Could not read the file bytes.');
         data = base64Encode(bytes);
       } else {
-        final extension =
-            file.extension ?? p.extension(file.name).replaceFirst('.', '');
-        final bytes =
-            file.bytes ??
-            (file.path == null ? null : await File(file.path!).readAsBytes());
-        if (bytes == null) throw StateError('Could not read the file bytes.');
-        path = await CoverStorage.save(
-          title: title,
-          extension: extension,
-          bytes: bytes,
-        );
+        path = file.path;
+        if (path == null || path.isEmpty || !await File(path).exists()) {
+          throw StateError('The selected image path is unavailable.');
+        }
       }
 
       final onCoverChanged = widget.onCoverChanged;
@@ -220,97 +212,154 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
     await showModalBottomSheet<void>(
       context: context,
       builder: (sheetContext) => SafeArea(
-        child: ValueListenableBuilder<List<PlaylistEntry>>(
-          valueListenable: PlaylistsStore.instance.playlists,
-          builder: (context, allPlaylists, _) {
-            final destinations = allPlaylists
-                .where(
-                  (playlist) =>
-                      playlist.name != title && playlist.name != 'Local',
-                )
-                .toList();
-            return ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: MediaQuery.sizeOf(context).height * 0.65,
-              ),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    ListTile(
-                      title: Text(
-                        tracksToAdd.length == 1
-                            ? 'Add to playlist'
-                            : 'Add all to playlist',
-                      ),
+        child: ValueListenableBuilder<List<DeviceFolderPlaylist>>(
+          valueListenable: LocalMusicService.instance.folderPlaylists,
+          builder: (context, deviceFolders, _) =>
+              ValueListenableBuilder<List<PlaylistEntry>>(
+                valueListenable: PlaylistsStore.instance.playlists,
+                builder: (context, allPlaylists, _) {
+                  final destinations = allPlaylists
+                      .where(
+                        (playlist) =>
+                            playlist.name != title && playlist.name != 'Local',
+                      )
+                      .toList();
+                  final folderDestinations = deviceFolders
+                      .where(
+                        (folder) =>
+                            folder.name != title && folder.name != 'LOCAL',
+                      )
+                      .toList();
+                  return ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: MediaQuery.sizeOf(context).height * 0.65,
                     ),
-                    ListTile(
-                      leading: const Icon(Icons.add),
-                      title: const Text('New playlist'),
-                      onTap: () async {
-                        Navigator.of(sheetContext).pop();
-                        var playlistName = '';
-                        String? name;
-                        name = await showDialog<String>(
-                          context: this.context,
-                          builder: (dialogContext) => AlertDialog(
-                            title: const Text('New playlist'),
-                            content: TextField(
-                              autofocus: true,
-                              onChanged: (value) => playlistName = value,
+                    child: SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ListTile(
+                            title: Text(
+                              tracksToAdd.length == 1
+                                  ? 'Add to playlist'
+                                  : 'Add all to playlist',
                             ),
-                            actions: [
-                              TextButton(
-                                onPressed: () => Navigator.pop(dialogContext),
-                                child: const Text('Cancel'),
-                              ),
-                              FilledButton(
-                                onPressed: () => Navigator.pop(
-                                  dialogContext,
-                                  playlistName.trim(),
-                                ),
-                                child: const Text('Create'),
-                              ),
-                            ],
                           ),
-                        );
-                        if (name == null || name.isEmpty) return;
-                        PlaylistsStore.instance.add(name);
-                        PlaylistsStore.instance.addTracks(name, tracksToAdd);
-                        _showAddedMessage(name, tracksToAdd.length);
-                      },
-                    ),
-                    if (tracksToAdd.length == 1 && title != 'Favorites')
-                      ListTile(
-                        leading: const Icon(Icons.favorite),
-                        title: const Text('Favorites'),
-                        onTap: () {
-                          FavoritesStore.instance.add(tracksToAdd.first);
-                          Navigator.of(sheetContext).pop();
-                          _showAddedMessage('Favorites');
-                        },
+                          ListTile(
+                            leading: const Icon(Icons.add),
+                            title: const Text('New playlist'),
+                            onTap: () async {
+                              Navigator.of(sheetContext).pop();
+                              var playlistName = '';
+                              String? name;
+                              name = await showDialog<String>(
+                                context: this.context,
+                                builder: (dialogContext) => AlertDialog(
+                                  title: const Text('New playlist'),
+                                  content: TextField(
+                                    autofocus: true,
+                                    onChanged: (value) => playlistName = value,
+                                  ),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () =>
+                                          Navigator.pop(dialogContext),
+                                      child: const Text('Cancel'),
+                                    ),
+                                    FilledButton(
+                                      onPressed: () => Navigator.pop(
+                                        dialogContext,
+                                        playlistName.trim(),
+                                      ),
+                                      child: const Text('Create'),
+                                    ),
+                                  ],
+                                ),
+                              );
+                              if (name == null || name.isEmpty) return;
+                              PlaylistsStore.instance.add(name);
+                              await _addTracksToPlaylist(name, tracksToAdd);
+                            },
+                          ),
+                          if (tracksToAdd.length == 1 && title != 'Favorites')
+                            ListTile(
+                              leading: const Icon(Icons.favorite),
+                              title: const Text('Favorites'),
+                              onTap: () {
+                                FavoritesStore.instance.add(tracksToAdd.first);
+                                Navigator.of(sheetContext).pop();
+                                _showAddedMessage('Favorites');
+                              },
+                            ),
+                          ...destinations.map(
+                            (playlist) => ListTile(
+                              title: Text(playlist.name),
+                              onTap: () {
+                                Navigator.of(sheetContext).pop();
+                                _addTracksToPlaylist(
+                                  playlist.name,
+                                  tracksToAdd,
+                                );
+                              },
+                            ),
+                          ),
+                          ...folderDestinations.map(
+                            (folder) => ListTile(
+                              leading: const Icon(Icons.folder_outlined),
+                              title: Text(folder.name),
+                              subtitle: Text('${folder.tracks.length} songs'),
+                              onTap: () async {
+                                Navigator.of(sheetContext).pop();
+                                var addedCount = 0;
+                                for (final track in tracksToAdd) {
+                                  if (await LocalMusicService.instance
+                                      .addTrackToDeviceFolder(
+                                        track,
+                                        folder.path,
+                                      )) {
+                                    addedCount++;
+                                  }
+                                }
+                                if (!mounted) return;
+                                if (addedCount > 0) {
+                                  _showAddedMessage(folder.name, addedCount);
+                                } else {
+                                  ScaffoldMessenger.of(this.context)
+                                      .showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            'Could not add to ${folder.name}',
+                                          ),
+                                        ),
+                                      );
+                                }
+                              },
+                            ),
+                          ),
+                        ],
                       ),
-                    ...destinations.map(
-                      (playlist) => ListTile(
-                        title: Text(playlist.name),
-                        onTap: () {
-                          PlaylistsStore.instance.addTracks(
-                            playlist.name,
-                            tracksToAdd,
-                          );
-                          Navigator.of(sheetContext).pop();
-                          _showAddedMessage(playlist.name, tracksToAdd.length);
-                        },
-                      ),
                     ),
-                  ],
-                ),
+                  );
+                },
               ),
-            );
-          },
         ),
       ),
     );
+  }
+
+  Future<void> _addTracksToPlaylist(
+    String playlistName,
+    List<LocalTrack> tracksToAdd,
+  ) async {
+    final preparedTracks = <LocalTrack>[];
+    for (final track in tracksToAdd) {
+      preparedTracks.add(
+        await LocalMusicService.instance.prepareTrackForPlaylistAddition(track),
+      );
+    }
+    if (!mounted) return;
+    PlaylistsStore.instance.addTracks(playlistName, preparedTracks);
+    _showAddedMessage(playlistName, preparedTracks.length);
   }
 
   void _showAddedMessage(String playlistName, [int trackCount = 1]) {
@@ -364,145 +413,152 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
       260.0,
     );
 
-    return CustomScrollView(
-      slivers: [
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: coverSize,
-                  height: coverSize,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(16),
-                    boxShadow: const [
-                      BoxShadow(
-                        color: Colors.black38,
-                        blurRadius: 24,
-                        offset: Offset(0, 12),
+    return ListenableBuilder(
+      listenable: PlayerService.instance,
+      builder: (context, _) => CustomScrollView(
+        slivers: [
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: coverSize,
+                    height: coverSize,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(16),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Colors.black38,
+                          blurRadius: 24,
+                          offset: Offset(0, 12),
+                        ),
+                      ],
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(16),
+                      child: GestureDetector(
+                        onLongPress: widget.canEditCover ? _pickCover : null,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            if (cover != null && _coverData == null)
+                              cover!
+                            else
+                              PlaylistArtwork(
+                                path: _displayCoverPath,
+                                data: _coverData,
+                                backgroundColor:
+                                    widget.backgroundColor ?? Colors.black26,
+                                iconSize: 64,
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  Text(
+                    '$title · ${_formatDuration(totalDuration)}',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: _textColor,
+                      fontSize: 24,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      ListenableBuilder(
+                        listenable: PlayerService.instance,
+                        builder: (context, _) {
+                          final mode = PlayerService.instance.shuffleMode;
+                          final icon = mode == 2
+                              ? XoraIcons.wandMagicSparkles
+                              : XoraIcons.shuffle;
+                          final color = mode == 0 ? _mutedColor : _textColor;
+                          return _CircleButton(
+                            icon: icon,
+                            color: color,
+                            onPressed: () =>
+                                PlayerService.instance.toggleShuffle(),
+                          );
+                        },
+                      ),
+                      const SizedBox(width: 12),
+                      _PlayPill(
+                        color: backgroundColor,
+                        onPressed: rows.isEmpty
+                            ? null
+                            : () => PlayerService.instance.playPlaylist(
+                                rows,
+                                playlistName: title,
+                                playlistColor: backgroundColor,
+                              ),
+                      ),
+                      const SizedBox(width: 12),
+                      _CircleButton(
+                        tooltip: 'Add all to another playlist',
+                        icon: XoraIcons.plus,
+                        color: _textColor,
+                        onPressed: tracks == null || rows.isEmpty
+                            ? null
+                            : () => _showAddAllToPlaylist(rows),
                       ),
                     ],
                   ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(16),
-                    child: GestureDetector(
-                      onLongPress: widget.canEditCover ? _pickCover : null,
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          if (cover != null && _coverData == null)
-                            cover!
-                          else
-                            PlaylistArtwork(
-                              path: _displayCoverPath,
-                              data: _coverData,
-                              backgroundColor:
-                                  widget.backgroundColor ?? Colors.black26,
-                              iconSize: 64,
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 20),
-                Text(
-                  '$title · ${_formatDuration(totalDuration)}',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: _textColor,
-                    fontSize: 24,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 20),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    ListenableBuilder(
-                      listenable: PlayerService.instance,
-                      builder: (context, _) {
-                        final mode = PlayerService.instance.shuffleMode;
-                        final icon = mode == 2
-                            ? XoraIcons.wandMagicSparkles
-                            : XoraIcons.shuffle;
-                        final color = mode == 0 ? _mutedColor : _textColor;
-                        return _CircleButton(
-                          icon: icon,
-                          color: color,
-                          onPressed: () =>
-                              PlayerService.instance.toggleShuffle(),
-                        );
-                      },
-                    ),
-                    const SizedBox(width: 12),
-                    _PlayPill(
-                      color: backgroundColor,
-                      onPressed: rows.isEmpty
-                          ? null
-                          : () => PlayerService.instance.playPlaylist(
-                              rows,
-                              playlistName: title,
-                              playlistColor: backgroundColor,
-                            ),
-                    ),
-                    const SizedBox(width: 12),
-                    _CircleButton(
-                      tooltip: 'Add all to another playlist',
-                      icon: XoraIcons.plus,
-                      color: _textColor,
-                      onPressed: tracks == null || rows.isEmpty
-                          ? null
-                          : () => _showAddAllToPlaylist(rows),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
-        if (rows.isEmpty)
-          SliverFillRemaining(
-            hasScrollBody: false,
-            child: Center(
-              child: Text(
-                'No tracks',
-                style: TextStyle(color: _mutedColor, fontSize: 15),
+                ],
               ),
             ),
-          )
-        else
-          SliverList.builder(
-            itemCount: rows.length,
-            itemBuilder: (context, index) => _TrackRow(
-              track: rows[index],
-              isReal: tracks != null,
-              textColor: _textColor,
-              mutedColor: _mutedColor,
-              onAddToPlaylist: () => _showAddToPlaylist(rows[index]),
-              onTap: () {
-                if (tracks != null) {
-                  PlayerService.instance.play(
-                    rows[index],
-                    queue: rows,
-                    playlistName: title,
-                    playlistColor: backgroundColor,
-                  );
-                } else {
-                  PlayerService.instance.playQueue(
-                    rows,
-                    index,
-                    playlistName: title,
-                    playlistColor: backgroundColor,
-                  );
-                }
-              },
+          ),
+          if (rows.isEmpty)
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: Center(
+                child: Text(
+                  'No tracks',
+                  style: TextStyle(color: _mutedColor, fontSize: 15),
+                ),
+              ),
+            )
+          else
+            SliverList.builder(
+              itemCount: rows.length,
+              itemBuilder: (context, index) => _TrackRow(
+                track: rows[index],
+                isReal: tracks != null,
+                textColor: _textColor,
+                mutedColor: _mutedColor,
+                onAddToPlaylist: () => _showAddToPlaylist(rows[index]),
+                onTap: () {
+                  if (tracks != null) {
+                    PlayerService.instance.play(
+                      rows[index],
+                      queue: rows,
+                      playlistName: title,
+                      playlistColor: backgroundColor,
+                    );
+                  } else {
+                    PlayerService.instance.playQueue(
+                      rows,
+                      index,
+                      playlistName: title,
+                      playlistColor: backgroundColor,
+                    );
+                  }
+                },
+              ),
+            ),
+          SliverToBoxAdapter(
+            child: SizedBox(
+              height: PlayerService.instance.contentBottomPadding,
             ),
           ),
-        const SliverToBoxAdapter(child: SizedBox(height: 24)),
-      ],
+        ],
+      ),
     );
   }
 }

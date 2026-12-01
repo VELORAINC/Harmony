@@ -17,6 +17,18 @@ class RecentTracksService {
     _entries.removeWhere((e) => e.track.path == track.path);
     _entries.insert(0, _RecentEntry(track, DateTime.now()));
   }
+
+  void replaceTrackPaths(Map<String, LocalTrack> replacements) {
+    for (var index = 0; index < _entries.length; index++) {
+      final entry = _entries[index];
+      final replacement = replacements[trackPathKey(entry.track.path)];
+      if (replacement != null) {
+        _entries[index] = _RecentEntry(replacement, entry.playedAt);
+      }
+    }
+    final seen = <String>{};
+    _entries.removeWhere((entry) => !seen.add(trackPathKey(entry.track.path)));
+  }
 }
 
 class _RecentEntry {

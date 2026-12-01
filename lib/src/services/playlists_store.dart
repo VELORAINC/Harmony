@@ -151,6 +151,30 @@ class PlaylistsStore {
     _save();
   }
 
+  Future<void> addWithTracks(String name, Iterable<LocalTrack> tracks) async {
+    await ready;
+    final normalizedName = name.trim();
+    final localTracks = uniqueTracksByPath(
+      tracks.where((track) => isLocalTrackPath(track.path)),
+    );
+    if (normalizedName.isEmpty ||
+        localTracks.isEmpty ||
+        playlists.value.any(
+          (playlist) =>
+              playlist.name.toLowerCase() == normalizedName.toLowerCase(),
+        )) {
+      return;
+    }
+    final color =
+        _softColors[DateTime.now().microsecondsSinceEpoch % _softColors.length];
+    playlists.value = [
+      ...playlists.value,
+      PlaylistEntry(name: normalizedName, color: color),
+    ];
+    _tracks[normalizedName] = sortTracksAlphabetically(localTracks);
+    await _save();
+  }
+
   void addTrack(String playlistName, LocalTrack track) {
     addTracks(playlistName, [track]);
   }
@@ -169,6 +193,21 @@ class PlaylistsStore {
     if (!changed) return;
     list.sort(compareTracksAlphabetically);
     _save();
+  }
+
+  Future<void> replaceTrackPaths(Map<String, LocalTrack> replacements) async {
+    await ready;
+    if (replacements.isEmpty) return;
+    for (final entry in _tracks.entries) {
+      final updated = entry.value.map((track) {
+        return replacements[trackPathKey(track.path)] ?? track;
+      });
+      entry.value
+        ..clear()
+        ..addAll(uniqueTracksByPath(updated))
+        ..sort(compareTracksAlphabetically);
+    }
+    await _save();
   }
 
   Future<void> updateCover(

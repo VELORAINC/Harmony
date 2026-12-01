@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'audio_metadata_reader_stub.dart'
@@ -12,6 +14,10 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../models/local_track.dart';
+import 'favorites_store.dart';
+import 'player_service.dart';
+import 'playlists_store.dart';
+import 'recent_tracks_service.dart';
 import 'track_text_cleaner.dart';
 
 class DeviceFolderPlaylist {
@@ -45,13 +51,20 @@ class LocalMusicService {
 
   final List<String> _roots;
   static const _folderCoversStorageKey = 'harmony_device_folder_covers';
+  static const _folderTracksStorageKey = 'harmony_device_folder_tracks';
+  static const _fileManagementChannel = MethodChannel(
+    'com.velora.harmony/file_management',
+  );
   List<LocalTrack>? _cached;
   Future<List<LocalTrack>>? _inflight;
   final libraryTracks = ValueNotifier<List<LocalTrack>>(const []);
   final folderPlaylists = ValueNotifier<List<DeviceFolderPlaylist>>(const []);
   final Map<String, Map<String, String?>> _folderCovers = {};
+  final Map<String, Map<String, LocalTrack>> _folderTrackAssociations = {};
   bool _folderCoversLoaded = false;
   Future<void>? _folderCoversLoad;
+  bool _folderTrackAssociationsLoaded = false;
+  Future<void>? _folderTrackAssociationsLoad;
 
   static const _audioExtensions = {
     '.mp3',
@@ -102,6 +115,78 @@ class LocalMusicService {
       );
     } catch (_) {}
   }
+
+  Future<void> _ensureFolderTrackAssociationsLoaded() {
+    if (_folderTrackAssociationsLoaded) return Future.value();
+    return _folderTrackAssociationsLoad ??= _loadFolderTrackAssociations();
+  }
+
+  Future<void> _loadFolderTrackAssociations() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      final raw = preferences.getString(_folderTracksStorageKey);
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      for (final entry in decoded.entries) {
+        if (entry.value is! List) continue;
+        final tracks = <String, LocalTrack>{};
+        for (final value in entry.value as List) {
+          if (value is! Map) continue;
+          final track = _trackFromJson(Map<String, dynamic>.from(value));
+          if (isLocalTrackPath(track.path)) {
+            tracks[trackPathKey(track.path)] = track;
+          }
+        }
+        _folderTrackAssociations[entry.key.toString()] = tracks;
+      }
+    } catch (_) {
+    } finally {
+      _folderTrackAssociationsLoaded = true;
+      _folderTrackAssociationsLoad = null;
+    }
+  }
+
+  Future<bool> _saveFolderTrackAssociations() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      return await preferences.setString(
+        _folderTracksStorageKey,
+        jsonEncode(
+          _folderTrackAssociations.map(
+            (folderPath, tracks) =>
+                MapEntry(folderPath, tracks.values.map(_trackToJson).toList()),
+          ),
+        ),
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Map<String, dynamic> _trackToJson(LocalTrack track) => {
+    'path': track.path,
+    'title': track.title,
+    'artist': track.artist,
+    'album': track.album,
+    'durationMs': track.durationMs,
+    'coverPath': track.coverPath,
+    'modifiedAt': track.modifiedAt?.millisecondsSinceEpoch,
+  };
+
+  LocalTrack _trackFromJson(Map<String, dynamic> data) => LocalTrack(
+    path: data['path']?.toString() ?? '',
+    title: data['title']?.toString() ?? '',
+    artist: data['artist']?.toString() ?? '',
+    album: data['album']?.toString() ?? '',
+    durationMs: (data['durationMs'] as num?)?.toInt() ?? 0,
+    coverPath: data['coverPath']?.toString(),
+    modifiedAt: data['modifiedAt'] is num
+        ? DateTime.fromMillisecondsSinceEpoch(
+            (data['modifiedAt'] as num).toInt(),
+          )
+        : null,
+  );
 
   Future<void> updateFolderCover(
     String folderPath, {
@@ -157,6 +242,88 @@ class LocalMusicService {
     );
   }
 
+  Map<String, List<LocalTrack>> _groupTracksByFolder(
+    Iterable<LocalTrack> tracks,
+    Iterable<String> folderPaths,
+  ) {
+    final grouped = {
+      for (final folderPath in folderPaths) folderPath: <LocalTrack>[],
+    };
+    for (final track in tracks) {
+      for (final root in _roots) {
+        final pathParts = p.split(p.relative(track.path, from: root));
+        if (pathParts.length < 2) continue;
+        final folderPath = p.join(root, pathParts.first);
+        final folderTracks = grouped[folderPath];
+        if (folderTracks == null) continue;
+        folderTracks.add(track);
+        break;
+      }
+    }
+    return grouped;
+  }
+
+  void _publishFolderPlaylists(
+    Map<String, String> folderNames,
+    Map<String, List<LocalTrack>> folderTracks,
+  ) {
+    for (final entry in folderNames.entries) {
+      folderTracks.putIfAbsent(entry.key, () => []);
+      folderTracks[entry.key]!.addAll(
+        _folderTrackAssociations[entry.key]?.values ?? const [],
+      );
+    }
+    final playlists =
+        folderNames.entries
+            .where(
+              (entry) =>
+                  entry.value.trim().toUpperCase() != 'LOCAL' &&
+                  entry.value.trim().toUpperCase() != 'FAVORITES',
+            )
+            .map(
+              (entry) => DeviceFolderPlaylist(
+                name: entry.value,
+                path: entry.key,
+                tracks: sortTracksAlphabetically(
+                  uniqueTracksByPath(folderTracks[entry.key] ?? const []),
+                ),
+                coverPath: _folderCovers[entry.key]?['coverPath'],
+                coverData: _folderCovers[entry.key]?['coverData'],
+              ),
+            )
+            .toList()
+          ..sort(
+            (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+          );
+    folderPlaylists.value = playlists;
+    FavoritesStore.instance.setAutomaticFavorites(
+      folderNames.entries
+          .where((entry) => entry.value.trim().toUpperCase() == 'FAVORITES')
+          .expand((entry) => folderTracks[entry.key] ?? const <LocalTrack>[]),
+    );
+  }
+
+  Future<void> _publishCachedFolderPlaylists(List<LocalTrack> tracks) async {
+    await _ensureFolderCoversLoaded();
+    await _ensureFolderTrackAssociationsLoaded();
+    final folderNames = <String, String>{};
+    for (final root in _roots) {
+      final dir = Directory(root);
+      if (!await dir.exists()) continue;
+      try {
+        await for (final entity in dir.list(followLinks: false)) {
+          if (entity is Directory) {
+            folderNames[entity.path] = p.basename(entity.path);
+          }
+        }
+      } catch (_) {}
+    }
+    _publishFolderPlaylists(
+      folderNames,
+      _groupTracksByFolder(tracks, folderNames.keys),
+    );
+  }
+
   String _encodeCache(List<LocalTrack> tracks) {
     return jsonEncode(
       tracks
@@ -209,6 +376,7 @@ class LocalMusicService {
         if (tracks.isNotEmpty) {
           _cached = tracks;
           libraryTracks.value = tracks;
+          await _publishCachedFolderPlaylists(tracks);
           _refreshInBackground();
           return tracks;
         }
@@ -242,13 +410,592 @@ class LocalMusicService {
     }
   }
 
+  Future<void> _updateTrackReferences(
+    LocalTrack oldTrack,
+    LocalTrack newTrack, {
+    required Set<String> folderPaths,
+    required String destinationFolderPath,
+  }) async {
+    final oldPathKey = trackPathKey(oldTrack.path);
+    final replacements = {oldPathKey: newTrack};
+    await PlaylistsStore.instance.replaceTrackPaths(replacements);
+    await FavoritesStore.instance.replaceTrackPaths(replacements);
+    PlayerService.instance.replaceTrackPaths(replacements);
+    RecentTracksService.instance.replaceTrackPaths(replacements);
+    final currentTracks = _cached ?? libraryTracks.value;
+    final containsTrack = currentTracks.any(
+      (cachedTrack) => trackPathKey(cachedTrack.path) == oldPathKey,
+    );
+    _cached = uniqueTracksByPath([
+      ...currentTracks.map(
+        (cachedTrack) => trackPathKey(cachedTrack.path) == oldPathKey
+            ? newTrack
+            : cachedTrack,
+      ),
+      if (!containsTrack) newTrack,
+    ]);
+    libraryTracks.value = _cached!;
+    await _saveCache(_cached!);
+    final updatedFolders = folderPlaylists.value.map((folder) {
+      final updatedTracks = <LocalTrack>[
+        for (final folderTrack in folder.tracks)
+          if (trackPathKey(folderTrack.path) != oldPathKey) folderTrack,
+        if (folderPaths.contains(folder.path) ||
+            folder.path == destinationFolderPath)
+          newTrack,
+      ];
+      return DeviceFolderPlaylist(
+        name: folder.name,
+        path: folder.path,
+        tracks: uniqueTracksByPath(updatedTracks),
+        coverPath: folder.coverPath,
+        coverData: folder.coverData,
+      );
+    }).toList();
+    if (!updatedFolders.any((folder) => folder.path == destinationFolderPath)) {
+      updatedFolders.add(
+        DeviceFolderPlaylist(
+          name: p.basename(destinationFolderPath),
+          path: destinationFolderPath,
+          tracks: [newTrack],
+        ),
+      );
+    }
+    folderPlaylists.value = updatedFolders;
+    FavoritesStore.instance.setAutomaticFavorites(
+      folderPlaylists.value
+          .where((folder) => folder.name == 'FAVORITES')
+          .expand((folder) => folder.tracks),
+    );
+  }
+
+  Future<LocalTrack> prepareTrackForPlaylistAddition(
+    LocalTrack track, {
+    String? addToFolderPath,
+  }) async {
+    final scanInProgress = _inflight;
+    if (scanInProgress != null) await scanInProgress;
+    await _ensureFolderTrackAssociationsLoaded();
+    final pathKey = trackPathKey(track.path);
+    final folderPaths = <String>{
+      for (final folder in folderPlaylists.value)
+        if (folder.tracks.any(
+          (folderTrack) => trackPathKey(folderTrack.path) == pathKey,
+        ))
+          folder.path,
+      for (final entry in _folderTrackAssociations.entries)
+        if (entry.value.containsKey(pathKey)) entry.key,
+    };
+    if (addToFolderPath != null) folderPaths.add(addToFolderPath);
+    String? sourceFolderPath;
+    for (final root in _roots) {
+      if (!p.isWithin(root, track.path)) continue;
+      final pathParts = p.split(p.relative(track.path, from: root));
+      sourceFolderPath = root;
+      if (pathParts.length > 1) {
+        sourceFolderPath = p.join(root, pathParts.first);
+        folderPaths.add(sourceFolderPath);
+      }
+      break;
+    }
+    final sourceIsLocal = p.basename(sourceFolderPath ?? '') == 'LOCAL';
+    if (sourceIsLocal) {
+      if (addToFolderPath != null) {
+        final previousTrack =
+            _folderTrackAssociations[addToFolderPath]?[pathKey];
+        _folderTrackAssociations.putIfAbsent(
+          addToFolderPath,
+          () => {},
+        )[pathKey] = track;
+        if (await _saveFolderTrackAssociations()) {
+          final folders = {
+            for (final folder in folderPlaylists.value)
+              folder.path: folder.name,
+          };
+          folders[addToFolderPath] = p.basename(addToFolderPath);
+          final folderTracks = {
+            for (final folder in folderPlaylists.value)
+              folder.path: folder.tracks.toList(),
+          };
+          folderTracks.putIfAbsent(addToFolderPath, () => []);
+          _publishFolderPlaylists(folders, folderTracks);
+        } else {
+          final associations = _folderTrackAssociations[addToFolderPath];
+          if (previousTrack == null) {
+            associations?.remove(pathKey);
+          } else {
+            associations?[pathKey] = previousTrack;
+          }
+        }
+      }
+      return track;
+    }
+    if (folderPaths.length <= 2 || sourceFolderPath == null) return track;
+
+    final localFolderPath = p.join(p.dirname(sourceFolderPath), 'LOCAL');
+    final localDirectory = Directory(localFolderPath);
+    if (!Platform.isAndroid) {
+      try {
+        await localDirectory.create(recursive: true);
+      } catch (_) {
+        return track;
+      }
+    }
+    final source = File(track.path);
+    final destination = await _availableLocalDestination(
+      localDirectory,
+      source,
+    );
+    final localFile = await _moveFile(source, destination);
+    if (localFile == null) return track;
+    final localTrack = LocalTrack(
+      path: localFile.path,
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      durationMs: track.durationMs,
+      coverPath: track.coverPath,
+      modifiedAt: track.modifiedAt,
+    );
+
+    final previousAssociations = _folderTrackAssociations.map(
+      (path, associatedTracks) =>
+          MapEntry(path, Map<String, LocalTrack>.of(associatedTracks)),
+    );
+    for (final association in _folderTrackAssociations.values) {
+      association.remove(pathKey);
+    }
+    for (final folderPath in folderPaths) {
+      if (p.basename(folderPath) == 'LOCAL') continue;
+      _folderTrackAssociations.putIfAbsent(
+        folderPath,
+        () => {},
+      )[trackPathKey(localTrack.path)] = localTrack;
+    }
+    if (!await _saveFolderTrackAssociations()) {
+      _folderTrackAssociations
+        ..clear()
+        ..addAll(previousAssociations);
+      await _moveFile(localFile, source);
+      return track;
+    }
+
+    await _updateTrackReferences(
+      track,
+      localTrack,
+      folderPaths: folderPaths,
+      destinationFolderPath: localFolderPath,
+    );
+    return localTrack;
+  }
+
+  Future<bool> addTrackToDeviceFolder(
+    LocalTrack track,
+    String folderPath,
+  ) async {
+    final scanInProgress = _inflight;
+    if (scanInProgress != null) await scanInProgress;
+    await _ensureFolderTrackAssociationsLoaded();
+    if (!await Directory(folderPath).exists() ||
+        !_roots.any((root) => p.isWithin(root, folderPath))) {
+      return false;
+    }
+    final pathKey = trackPathKey(track.path);
+    final folderPaths = <String>{
+      for (final folder in folderPlaylists.value)
+        if (folder.tracks.any(
+          (folderTrack) => trackPathKey(folderTrack.path) == pathKey,
+        ))
+          folder.path,
+      for (final entry in _folderTrackAssociations.entries)
+        if (entry.value.containsKey(pathKey)) entry.key,
+      folderPath,
+    };
+    String? sourceFolderPath;
+    for (final root in _roots) {
+      if (!p.isWithin(root, track.path)) continue;
+      final pathParts = p.split(p.relative(track.path, from: root));
+      sourceFolderPath = root;
+      if (pathParts.length > 1) {
+        sourceFolderPath = p.join(root, pathParts.first);
+        folderPaths.add(sourceFolderPath);
+      }
+      break;
+    }
+    if (sourceFolderPath == folderPath) return true;
+
+    final preparedTrack = await prepareTrackForPlaylistAddition(
+      track,
+      addToFolderPath: folderPath,
+    );
+    if (preparedTrack.path != track.path ||
+        p.basename(sourceFolderPath ?? '') == 'LOCAL') {
+      if (p.basename(sourceFolderPath ?? '') == 'LOCAL') {
+        return _folderTrackAssociations[folderPath]?.containsKey(pathKey) ??
+            false;
+      }
+      return true;
+    }
+    if (folderPaths.length > 2 || sourceFolderPath == null) return false;
+
+    final source = File(track.path);
+    final destination = await _availableLocalDestination(
+      Directory(folderPath),
+      source,
+    );
+    final movedFile = await _moveFile(source, destination);
+    if (movedFile == null) return false;
+    final movedTrack = LocalTrack(
+      path: movedFile.path,
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      durationMs: track.durationMs,
+      coverPath: track.coverPath,
+      modifiedAt: track.modifiedAt,
+    );
+
+    final previousAssociations = _folderTrackAssociations.map(
+      (path, associatedTracks) =>
+          MapEntry(path, Map<String, LocalTrack>.of(associatedTracks)),
+    );
+    for (final association in _folderTrackAssociations.values) {
+      association.remove(pathKey);
+    }
+    if (!await _saveFolderTrackAssociations()) {
+      _folderTrackAssociations
+        ..clear()
+        ..addAll(previousAssociations);
+      await _moveFile(movedFile, source);
+      return false;
+    }
+    await _updateTrackReferences(
+      track,
+      movedTrack,
+      folderPaths: {folderPath},
+      destinationFolderPath: folderPath,
+    );
+    return true;
+  }
+
+  Future<String> _contentFingerprint(File file) async {
+    final size = await file.length();
+    final digest = await sha256.bind(file.openRead()).first;
+    return '$size:$digest';
+  }
+
+  Future<bool> _filesHaveIdenticalContents(File first, File second) async {
+    RandomAccessFile? firstHandle;
+    RandomAccessFile? secondHandle;
+    try {
+      if (await first.length() != await second.length()) return false;
+      firstHandle = await first.open();
+      secondHandle = await second.open();
+      while (true) {
+        final firstChunk = await firstHandle.read(64 * 1024);
+        final secondChunk = await secondHandle.read(64 * 1024);
+        if (firstChunk.length != secondChunk.length) return false;
+        if (firstChunk.isEmpty) return true;
+        for (var index = 0; index < firstChunk.length; index++) {
+          if (firstChunk[index] != secondChunk[index]) return false;
+        }
+      }
+    } catch (_) {
+      return false;
+    } finally {
+      await firstHandle?.close();
+      await secondHandle?.close();
+    }
+  }
+
+  Future<File?> _moveFile(File source, File destination) async {
+    if (Platform.isAndroid) {
+      try {
+        final moved = await _fileManagementChannel.invokeMethod<bool?>(
+          'moveAudioFile',
+          {'sourcePath': source.path, 'destinationPath': destination.path},
+        );
+        if (moved == true && await destination.exists()) return destination;
+        if (moved == false) return null;
+      } catch (_) {
+        return null;
+      }
+    }
+    try {
+      return await source.rename(destination.path);
+    } catch (_) {
+      try {
+        await source.copy(destination.path);
+        if (!await _filesHaveIdenticalContents(source, destination)) {
+          await destination.delete();
+          return null;
+        }
+        await source.delete();
+        return destination;
+      } catch (_) {
+        if (await destination.exists()) {
+          try {
+            await destination.delete();
+          } catch (_) {}
+        }
+        return null;
+      }
+    }
+  }
+
+  Future<bool> _deleteDuplicateFiles(List<File> files) async {
+    final existingFiles = <File>[];
+    for (final file in files) {
+      if (await file.exists()) existingFiles.add(file);
+    }
+    if (existingFiles.isEmpty) return true;
+
+    if (Platform.isAndroid) {
+      try {
+        final deleted = await _fileManagementChannel.invokeMethod<bool?>(
+          'deleteAudioFiles',
+          {'paths': existingFiles.map((file) => file.path).toList()},
+        );
+        if (deleted != null) {
+          return deleted &&
+              (await Future.wait(existingFiles.map((file) => file.exists())))
+                  .every((exists) => !exists);
+        }
+      } catch (_) {
+        return false;
+      }
+    }
+
+    for (final file in existingFiles) {
+      try {
+        await file.delete();
+      } catch (_) {
+        return false;
+      }
+      if (await file.exists()) return false;
+    }
+    return true;
+  }
+
+  Future<File> _availableLocalDestination(
+    Directory localDirectory,
+    File source,
+  ) async {
+    final extension = p.extension(source.path);
+    final name = p.basenameWithoutExtension(source.path);
+    var candidate = File(p.join(localDirectory.path, p.basename(source.path)));
+    var suffix = 2;
+    while (await candidate.exists()) {
+      candidate = File(
+        p.join(localDirectory.path, '$name ($suffix)$extension'),
+      );
+      suffix++;
+    }
+    return candidate;
+  }
+
+  Future<void> _deduplicateTracks(
+    List<LocalTrack> tracks,
+    Map<String, String> folderByTrackPath,
+    Map<String, String> folderNames,
+  ) async {
+    final tracksBySize = <int, List<LocalTrack>>{};
+    for (final track in tracks) {
+      final folderPath = folderByTrackPath[track.path];
+      if (folderPath == null) continue;
+      try {
+        final file = File(track.path);
+        final size = await file.length();
+        tracksBySize.putIfAbsent(size, () => []).add(track);
+      } catch (_) {}
+    }
+
+    final tracksByFingerprint = <String, List<LocalTrack>>{};
+    for (final sameSizeTracks in tracksBySize.values) {
+      if (sameSizeTracks.length < 2 ||
+          sameSizeTracks
+                  .map((track) => folderByTrackPath[track.path])
+                  .whereType<String>()
+                  .toSet()
+                  .length <
+              2) {
+        continue;
+      }
+      for (final track in sameSizeTracks) {
+        try {
+          final fingerprint = await _contentFingerprint(File(track.path));
+          tracksByFingerprint.putIfAbsent(fingerprint, () => []).add(track);
+        } catch (_) {}
+      }
+    }
+
+    final replacements = <String, LocalTrack>{};
+    for (final candidates in tracksByFingerprint.values) {
+      if (candidates.length < 2) continue;
+      final identicalGroups = <List<LocalTrack>>[];
+      for (final candidate in candidates) {
+        List<LocalTrack>? matchingGroup;
+        for (final group in identicalGroups) {
+          if (await _filesHaveIdenticalContents(
+            File(group.first.path),
+            File(candidate.path),
+          )) {
+            matchingGroup = group;
+            break;
+          }
+        }
+        if (matchingGroup == null) {
+          identicalGroups.add([candidate]);
+        } else {
+          matchingGroup.add(candidate);
+        }
+      }
+
+      for (final group in identicalGroups) {
+        if (group.length < 2) continue;
+        final folderPaths = <String>{
+          for (final track in group)
+            if (folderByTrackPath[track.path] != null)
+              folderByTrackPath[track.path]!,
+        };
+        final groupPathKeys = group.map((track) => trackPathKey(track.path));
+        for (final association in _folderTrackAssociations.entries) {
+          if (association.value.keys.any(groupPathKeys.toSet().contains)) {
+            folderPaths.add(association.key);
+          }
+        }
+        if (folderPaths.length < 2) continue;
+
+        group.sort((a, b) {
+          final aIsLocal =
+              p.basename(folderByTrackPath[a.path] ?? '').toUpperCase() ==
+              'LOCAL';
+          final bIsLocal =
+              p.basename(folderByTrackPath[b.path] ?? '').toUpperCase() ==
+              'LOCAL';
+          if (aIsLocal != bIsLocal) return aIsLocal ? -1 : 1;
+          final modifiedComparison = (b.modifiedAt?.millisecondsSinceEpoch ?? 0)
+              .compareTo(a.modifiedAt?.millisecondsSinceEpoch ?? 0);
+          return modifiedComparison != 0
+              ? modifiedComparison
+              : a.path.compareTo(b.path);
+        });
+
+        final keeper = group.first;
+        final keeperFolder = folderByTrackPath[keeper.path];
+        if (keeperFolder == null) continue;
+        final localFolderPath = p.join(p.dirname(keeperFolder), 'LOCAL');
+        final localDirectory = Directory(localFolderPath);
+        if (!Platform.isAndroid) {
+          try {
+            await localDirectory.create(recursive: true);
+          } catch (_) {
+            continue;
+          }
+        }
+        folderNames[localFolderPath] = 'LOCAL';
+
+        var localFile = File(keeper.path);
+        final alreadyLocal = p.basename(keeperFolder) == 'LOCAL';
+        if (!alreadyLocal) {
+          final destination = await _availableLocalDestination(
+            localDirectory,
+            localFile,
+          );
+          final movedFile = await _moveFile(localFile, destination);
+          if (movedFile == null) continue;
+          localFile = movedFile;
+        }
+
+        final localTrack = LocalTrack(
+          path: localFile.path,
+          title: keeper.title,
+          artist: keeper.artist,
+          album: keeper.album,
+          durationMs: keeper.durationMs,
+          coverPath: keeper.coverPath,
+          modifiedAt: keeper.modifiedAt,
+        );
+        final previousAssociations = _folderTrackAssociations.map(
+          (path, associatedTracks) =>
+              MapEntry(path, Map<String, LocalTrack>.of(associatedTracks)),
+        );
+        final oldPathKeys = group
+            .map((track) => trackPathKey(track.path))
+            .toSet();
+        for (final association in _folderTrackAssociations.values) {
+          association.removeWhere((path, _) => oldPathKeys.contains(path));
+        }
+        for (final folderPath in folderPaths) {
+          if (p.basename(folderPath) == 'LOCAL') continue;
+          _folderTrackAssociations.putIfAbsent(
+            folderPath,
+            () => {},
+          )[trackPathKey(localTrack.path)] = localTrack;
+        }
+
+        if (!await _saveFolderTrackAssociations()) {
+          _folderTrackAssociations
+            ..clear()
+            ..addAll(previousAssociations);
+          if (!alreadyLocal) {
+            await _moveFile(localFile, File(keeper.path));
+          }
+          continue;
+        }
+
+        final duplicateFiles = group
+            .skip(1)
+            .map((track) => File(track.path))
+            .toList();
+        var contentsStillMatch = true;
+        for (final duplicateFile in duplicateFiles) {
+          if (!await duplicateFile.exists() ||
+              !await _filesHaveIdenticalContents(localFile, duplicateFile)) {
+            contentsStillMatch = false;
+            break;
+          }
+        }
+        if (!contentsStillMatch ||
+            !await _deleteDuplicateFiles(duplicateFiles)) {
+          _folderTrackAssociations
+            ..clear()
+            ..addAll(previousAssociations);
+          await _saveFolderTrackAssociations();
+          if (!alreadyLocal) {
+            await _moveFile(localFile, File(keeper.path));
+          }
+          continue;
+        }
+
+        for (final track in group) {
+          replacements[trackPathKey(track.path)] = localTrack;
+        }
+        await PlaylistsStore.instance.replaceTrackPaths(replacements);
+        await FavoritesStore.instance.replaceTrackPaths(replacements);
+        PlayerService.instance.replaceTrackPaths(replacements);
+        RecentTracksService.instance.replaceTrackPaths(replacements);
+
+        tracks.removeWhere(
+          (track) => oldPathKeys.contains(trackPathKey(track.path)),
+        );
+        tracks.add(localTrack);
+        folderByTrackPath
+          ..removeWhere((path, _) => oldPathKeys.contains(trackPathKey(path)))
+          ..[localTrack.path] = localFolderPath;
+      }
+    }
+  }
+
   Future<List<LocalTrack>> _doScan() async {
     try {
       await _ensureFolderCoversLoaded();
+      await _ensureFolderTrackAssociationsLoaded();
       final files = <File>[];
       final folderNames = <String, String>{};
       final folderTracks = <String, List<LocalTrack>>{};
       final folderByTrackPath = <String, String>{};
+      final availableRoots = <String>[];
       for (final root in _roots) {
         final dir = Directory(root);
         if (!await dir.exists()) continue;
@@ -260,6 +1007,17 @@ class LocalMusicService {
               folderTracks[entity.path] = [];
             }
           }
+          availableRoots.add(root);
+        } catch (_) {}
+      }
+      _publishFolderPlaylists(
+        folderNames,
+        _groupTracksByFolder(_cached ?? libraryTracks.value, folderNames.keys),
+      );
+
+      for (final root in availableRoots) {
+        final dir = Directory(root);
+        try {
           await for (final entity in dir.list(
             recursive: true,
             followLinks: false,
@@ -340,23 +1098,18 @@ class LocalMusicService {
         if (folderPath != null) folderTracks[folderPath]?.add(track);
       }
 
-      folderPlaylists.value =
-          folderNames.entries
-              .map(
-                (entry) => DeviceFolderPlaylist(
-                  name: entry.value,
-                  path: entry.key,
-                  tracks: sortTracksAlphabetically(
-                    uniqueTracksByPath(folderTracks[entry.key] ?? const []),
-                  ),
-                  coverPath: _folderCovers[entry.key]?['coverPath'],
-                  coverData: _folderCovers[entry.key]?['coverData'],
-                ),
-              )
-              .toList()
-            ..sort(
-              (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
-            );
+      await _deduplicateTracks(tracks, folderByTrackPath, folderNames);
+      for (final folderTracksList in folderTracks.values) {
+        folderTracksList.clear();
+      }
+      for (final track in tracks) {
+        final folderPath = folderByTrackPath[track.path];
+        if (folderPath != null) {
+          folderTracks.putIfAbsent(folderPath, () => []).add(track);
+        }
+      }
+
+      _publishFolderPlaylists(folderNames, folderTracks);
 
       return uniqueTracksByPath(tracks);
     } catch (_) {

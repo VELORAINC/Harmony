@@ -7,11 +7,15 @@ import 'package:harmony/src/models/local_track.dart';
 
 class FavoritesStore {
   FavoritesStore._() {
-    _load();
+    ready = _load();
   }
   static final instance = FavoritesStore._();
 
+  late final Future<void> ready;
   static const _storageKey = 'harmony_favorites';
+
+  final List<LocalTrack> _manualTracks = [];
+  List<LocalTrack> _automaticTracks = const [];
 
   final ValueNotifier<List<LocalTrack>> tracks =
       ValueNotifier<List<LocalTrack>>([]);
@@ -21,8 +25,26 @@ class FavoritesStore {
 
   bool isFavorite(LocalTrack track) => paths.value.contains(track.path);
 
-  void _syncPaths() {
-    paths.value = tracks.value.map((t) => t.path).toSet();
+  void setAutomaticFavorites(Iterable<LocalTrack> automaticTracks) {
+    _automaticTracks = uniqueTracksByPath(
+      automaticTracks.where((track) => isLocalTrackPath(track.path)),
+    );
+    _publishTracks();
+  }
+
+  void _publishTracks() {
+    final favoritesByPath = <String, LocalTrack>{};
+    for (final track in _manualTracks) {
+      favoritesByPath[trackPathKey(track.path)] = track;
+    }
+    for (final track in _automaticTracks) {
+      favoritesByPath.putIfAbsent(trackPathKey(track.path), () => track);
+    }
+    tracks.value = favoritesByPath.values.toList();
+    paths.value = {
+      for (final track in tracks.value) track.path,
+      for (final track in tracks.value) trackPathKey(track.path),
+    };
   }
 
   Future<void> _load() async {
@@ -47,8 +69,10 @@ class FavoritesStore {
       final loaded = decodedTracks
           .where((track) => isLocalTrackPath(track.path))
           .toList();
-      tracks.value = loaded;
-      _syncPaths();
+      _manualTracks
+        ..clear()
+        ..addAll(loaded);
+      _publishTracks();
       if (loaded.length != decodedTracks.length) await _save();
     } catch (_) {}
   }
@@ -59,7 +83,7 @@ class FavoritesStore {
       await prefs.setString(
         _storageKey,
         jsonEncode(
-          tracks.value
+          _manualTracks
               .map(
                 (t) => {
                   'path': t.path,
@@ -78,26 +102,57 @@ class FavoritesStore {
 
   void add(LocalTrack track) {
     if (!isLocalTrackPath(track.path)) return;
-    if (paths.value.contains(track.path)) return;
-    tracks.value = [...tracks.value, track];
-    _syncPaths();
+    if (_manualTracks.any(
+          (favorite) => trackPathKey(favorite.path) == trackPathKey(track.path),
+        ) ||
+        _automaticTracks.any(
+          (favorite) => trackPathKey(favorite.path) == trackPathKey(track.path),
+        )) {
+      return;
+    }
+    _manualTracks.add(track);
+    _publishTracks();
     _save();
   }
 
   void toggle(LocalTrack track) {
     if (!isLocalTrackPath(track.path)) return;
-    if (paths.value.contains(track.path)) {
-      tracks.value = tracks.value.where((t) => t.path != track.path).toList();
+    final manualIndex = _manualTracks.indexWhere(
+      (favorite) => trackPathKey(favorite.path) == trackPathKey(track.path),
+    );
+    if (manualIndex >= 0) {
+      _manualTracks.removeAt(manualIndex);
+    } else if (_automaticTracks.any(
+      (favorite) => trackPathKey(favorite.path) == trackPathKey(track.path),
+    )) {
+      return;
     } else {
-      tracks.value = [...tracks.value, track];
+      _manualTracks.add(track);
     }
-    _syncPaths();
+    _publishTracks();
     _save();
   }
 
   void remove(LocalTrack track) {
-    tracks.value = tracks.value.where((t) => t.path != track.path).toList();
-    _syncPaths();
+    _manualTracks.removeWhere(
+      (favorite) => trackPathKey(favorite.path) == trackPathKey(track.path),
+    );
+    _publishTracks();
     _save();
+  }
+
+  Future<void> replaceTrackPaths(Map<String, LocalTrack> replacements) async {
+    await ready;
+    if (replacements.isEmpty) return;
+    for (var index = 0; index < _manualTracks.length; index++) {
+      final replacement = replacements[trackPathKey(_manualTracks[index].path)];
+      if (replacement != null) _manualTracks[index] = replacement;
+    }
+    final unique = uniqueTracksByPath(_manualTracks);
+    _manualTracks
+      ..clear()
+      ..addAll(unique);
+    _publishTracks();
+    await _save();
   }
 }

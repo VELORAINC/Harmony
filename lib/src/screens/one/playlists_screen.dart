@@ -7,6 +7,7 @@ import 'package:harmony/src/services/playlists_store.dart';
 import 'package:harmony/src/screens/one/favorites_screen.dart';
 import 'package:harmony/src/shared/widgets/harmony_asset_cover.dart';
 import 'package:harmony/src/shared/widgets/playlist_artwork.dart';
+import 'package:harmony/src/services/player_service.dart';
 
 class _LibraryPlaylistItem {
   const _LibraryPlaylistItem.playlist(this.playlist) : folder = null;
@@ -21,55 +22,6 @@ class _LibraryPlaylistItem {
 
 class PlaylistsScreen extends StatelessWidget {
   const PlaylistsScreen({super.key});
-
-  Future<void> _createPlaylist(BuildContext context) async {
-    final controller = TextEditingController();
-    final name = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('New playlist'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: const InputDecoration(hintText: 'Name'),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, controller.text),
-            child: const Text('Create'),
-          ),
-        ],
-      ),
-    );
-    controller.dispose();
-    if (name == null || name.trim().isEmpty) return;
-    PlaylistsStore.instance.add(name.trim());
-  }
-
-  Widget _buildCreatePlaylistTile(BuildContext context) {
-    final color = Theme.of(context).colorScheme.surfaceContainerHighest;
-    return GestureDetector(
-      onTap: () => _createPlaylist(context),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(16),
-        child: Container(
-          color: color,
-          child: const Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(Icons.add, size: 40),
-              SizedBox(height: 8),
-              Text('New playlist'),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
 
   Future<void> _confirmDelete(BuildContext context, PlaylistEntry entry) async {
     final confirmed = await showDialog<bool>(
@@ -228,51 +180,56 @@ class PlaylistsScreen extends StatelessWidget {
                   (a, b) =>
                       a.name.toLowerCase().compareTo(b.name.toLowerCase()),
                 );
-            final totalItems = otherItems.length + 3;
+            final totalItems = otherItems.length + 2;
             final crossAxisCount = totalItems <= 9 ? 2 : 3;
             final iconSize = crossAxisCount == 2 ? 40.0 : 28.0;
-            return GridView.builder(
-              padding: const EdgeInsets.all(16),
-              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: crossAxisCount,
-                mainAxisSpacing: 12,
-                crossAxisSpacing: 12,
-                childAspectRatio: 1,
-              ),
-              itemCount: totalItems,
-              itemBuilder: (context, index) {
-                if (index == 0) {
-                  return GestureDetector(
-                    key: const ValueKey('library-favorites'),
-                    onTap: () {
-                      Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => const FavoritesScreen(),
+            return ListenableBuilder(
+              listenable: PlayerService.instance,
+              builder: (context, _) => GridView.builder(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  8,
+                  16,
+                  PlayerService.instance.contentBottomPadding,
+                ),
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: crossAxisCount,
+                  mainAxisSpacing: 12,
+                  crossAxisSpacing: 12,
+                  childAspectRatio: 1,
+                ),
+                itemCount: totalItems,
+                itemBuilder: (context, index) {
+                  if (index == 0) {
+                    return GestureDetector(
+                      key: const ValueKey('library-favorites'),
+                      onTap: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const FavoritesScreen(),
+                          ),
+                        );
+                      },
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(16),
+                        child: const HarmonyAssetCover(
+                          path: 'assets/Logo-Favoritos.png',
+                          backgroundColor: Color(0xFFFF4E6B),
                         ),
-                      );
-                    },
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(16),
-                      child: const HarmonyAssetCover(
-                        path: 'assets/Logo-Favoritos.png',
-                        backgroundColor: Color(0xFFFF4E6B),
                       ),
-                    ),
-                  );
-                }
-                if (index == 1) {
-                  return _buildPlaylistTile(context, localPlaylist, iconSize);
-                }
-                final itemIndex = index - 2;
-                if (itemIndex == otherItems.length) {
-                  return _buildCreatePlaylistTile(context);
-                }
-                final item = otherItems[itemIndex];
-                if (item.folder != null) {
-                  return _buildFolderTile(context, item.folder!, iconSize);
-                }
-                return _buildPlaylistTile(context, item.playlist!, iconSize);
-              },
+                    );
+                  }
+                  if (index == 1) {
+                    return _buildPlaylistTile(context, localPlaylist, iconSize);
+                  }
+                  final itemIndex = index - 2;
+                  final item = otherItems[itemIndex];
+                  if (item.folder != null) {
+                    return _buildFolderTile(context, item.folder!, iconSize);
+                  }
+                  return _buildPlaylistTile(context, item.playlist!, iconSize);
+                },
+              ),
             );
           },
         );
