@@ -6,6 +6,7 @@ import 'package:xora/xora.dart';
 import 'package:harmony/src/models/local_track.dart';
 import 'package:harmony/src/services/cari_playback_service.dart';
 import 'package:harmony/src/services/favorites_store.dart';
+import 'package:harmony/src/services/local_music_service.dart';
 import 'package:harmony/src/services/player_service.dart';
 import 'package:harmony/src/shared/widgets/cached_artwork.dart';
 import 'package:harmony/src/shared/utils/cover_color.dart';
@@ -15,11 +16,6 @@ class PlayerScreen extends StatefulWidget {
   const PlayerScreen({super.key, this.isCari = false});
 
   final bool isCari;
-
-  static const artworkHeroTag = 'harmony-player-artwork';
-  static const addHeroTag = 'harmony-player-add';
-  static const playHeroTag = 'harmony-player-play';
-  static const nextHeroTag = 'harmony-player-next';
 
   @override
   State<PlayerScreen> createState() => _PlayerScreenState();
@@ -119,9 +115,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
         } else if (!cari.isSpeaking) {
           _updateBg(displayTrack, fallbackColor: const Color(0xFF121212));
         }
-        final queue = player.queue;
-        final startIndex = (player.currentIndex + 1).clamp(0, queue.length);
-        final upcoming = queue.sublist(startIndex);
+        final queue = _isCari ? cari.queue : player.queue;
+        final currentQueueIndex = _isCari
+            ? cari.currentQueueIndex
+            : player.currentIndex;
+        final topBar = XoraPlayerTopBar(
+          title: _isCari
+              ? 'Desde ${cari.djName}'
+              : 'Desde ${player.currentPlaylistName}',
+          backgroundColor: _backgroundColor,
+          foregroundColor: _fg,
+          onBack: () => Navigator.maybePop(context),
+          onMore: () {},
+        );
 
         return AnimatedContainer(
           duration: _isDragging
@@ -132,39 +138,20 @@ class _PlayerScreenState extends State<PlayerScreen> {
             borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
             child: Scaffold(
               backgroundColor: _backgroundColor,
-              appBar: XoraPlayerTopBar(
-                title: _isCari
-                    ? 'Desde ${cari.djName}'
-                    : 'Desde ${player.currentPlaylistName}',
-                backgroundColor: _backgroundColor,
-                foregroundColor: _fg,
-                onBack: () => Navigator.maybePop(context),
-                onMore: () {},
+              appBar: PreferredSize(
+                preferredSize: topBar.preferredSize,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onVerticalDragStart: _startDrag,
+                  onVerticalDragUpdate: _updateDrag,
+                  onVerticalDragEnd: _endDrag,
+                  onVerticalDragCancel: _cancelDrag,
+                  child: topBar,
+                ),
               ),
               body: SafeArea(
                 child: Column(
                   children: [
-                    GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onVerticalDragStart: _startDrag,
-                      onVerticalDragUpdate: _updateDrag,
-                      onVerticalDragEnd: _endDrag,
-                      onVerticalDragCancel: _cancelDrag,
-                      child: SizedBox(
-                        width: double.infinity,
-                        height: 24,
-                        child: Center(
-                          child: Container(
-                            width: 36,
-                            height: 4,
-                            decoration: BoxDecoration(
-                              color: _fg.withValues(alpha: 0.35),
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
                     Expanded(
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
@@ -179,47 +166,34 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                 child: Center(
                                   child: AspectRatio(
                                     aspectRatio: 1,
-                                    child: Hero(
-                                      tag: PlayerScreen.artworkHeroTag,
-                                      child: Container(
-                                        decoration: const BoxDecoration(
-                                          borderRadius: BorderRadius.all(
-                                            Radius.circular(24),
-                                          ),
-                                          boxShadow: [
-                                            BoxShadow(
-                                              color: Colors.black38,
-                                              blurRadius: 24,
-                                              offset: Offset(0, 12),
-                                            ),
-                                          ],
+                                    child: Container(
+                                      decoration: const BoxDecoration(
+                                        borderRadius: BorderRadius.all(
+                                          Radius.circular(24),
                                         ),
-                                        child: ClipRRect(
-                                          borderRadius: BorderRadius.circular(
-                                            24,
+                                        boxShadow: [
+                                          BoxShadow(
+                                            color: Colors.black38,
+                                            blurRadius: 24,
+                                            offset: Offset(0, 12),
                                           ),
-                                          child: _isCari && cari.isSpeaking
-                                              ? Image.asset(
-                                                  'assets/Logo-Cari.png',
-                                                  width: double.infinity,
-                                                  height: double.infinity,
-                                                  fit: BoxFit.cover,
-                                                )
-                                              : displayTrack != null
-                                              ? CachedArtwork(
-                                                  path: displayTrack.coverPath,
-                                                  width: double.infinity,
-                                                  height: double.infinity,
-                                                  fallback: Container(
-                                                    color: Colors.grey.shade800,
-                                                    child: XoraIcon(
-                                                      XoraIcons.musicNote,
-                                                      size: 64,
-                                                      color: _fg,
-                                                    ),
-                                                  ),
-                                                )
-                                              : Container(
+                                        ],
+                                      ),
+                                      child: ClipRRect(
+                                        borderRadius: BorderRadius.circular(24),
+                                        child: _isCari && cari.isSpeaking
+                                            ? Image.asset(
+                                                'assets/Logo-Cari.png',
+                                                width: double.infinity,
+                                                height: double.infinity,
+                                                fit: BoxFit.cover,
+                                              )
+                                            : displayTrack != null
+                                            ? CachedArtwork(
+                                                path: displayTrack.coverPath,
+                                                width: double.infinity,
+                                                height: double.infinity,
+                                                fallback: Container(
                                                   color: Colors.grey.shade800,
                                                   child: XoraIcon(
                                                     XoraIcons.musicNote,
@@ -227,7 +201,15 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                                     color: _fg,
                                                   ),
                                                 ),
-                                        ),
+                                              )
+                                            : Container(
+                                                color: Colors.grey.shade800,
+                                                child: XoraIcon(
+                                                  XoraIcons.musicNote,
+                                                  size: 64,
+                                                  color: _fg,
+                                                ),
+                                              ),
                                       ),
                                     ),
                                   ),
@@ -249,8 +231,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                displayTrack?.artist ??
-                                    (_isCari ? 'DJ CARI' : ''),
+                                cari.isSpeaking
+                                    ? 'DJ CARI'
+                                    : displayTrack?.artist ??
+                                          (_isCari ? 'DJ CARI' : ''),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 textAlign: TextAlign.center,
@@ -261,143 +245,154 @@ class _PlayerScreenState extends State<PlayerScreen> {
                               ),
                             ],
                             if (_showQueue) ...[
-                              Row(
-                                children: [
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(8),
-                                    child: CachedArtwork(
-                                      path: track?.coverPath,
-                                      width: 52,
-                                      height: 52,
-                                      fallback: Container(
-                                        width: 52,
-                                        height: 52,
-                                        color: Colors.grey.shade800,
-                                        child: XoraIcon(
-                                          XoraIcons.musicNote,
-                                          color: _fg,
-                                        ),
-                                      ),
-                                    ),
+                              Align(
+                                alignment: Alignment.centerLeft,
+                                child: Text(
+                                  'Cola de reproducción (${queue.length})',
+                                  style: TextStyle(
+                                    color: _fg,
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.bold,
                                   ),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          track?.title ?? 'No track',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            color: _fg,
-                                            fontSize: 16,
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                        ),
-                                        Text(
-                                          track?.artist ?? '',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            color: _fg.withValues(alpha: 0.7),
-                                            fontSize: 13,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
+                                ),
                               ),
                               const SizedBox(height: 12),
                             ],
                             if (_showQueue) ...[
                               Expanded(
-                                child: ReorderableListView.builder(
-                                  itemCount: upcoming.length,
-                                  onReorderItem: (oldIndex, newIndex) =>
-                                      player.moveQueueItem(
-                                        startIndex + oldIndex,
-                                        startIndex + newIndex,
-                                      ),
-                                  itemBuilder: (context, index) {
-                                    final t = upcoming[index];
-                                    return Padding(
-                                      key: ValueKey(
-                                        '${t.path}_${startIndex + index}',
-                                      ),
-                                      padding: const EdgeInsets.symmetric(
-                                        vertical: 4,
-                                      ),
-                                      child: Row(
-                                        children: [
-                                          ClipRRect(
-                                            borderRadius: BorderRadius.circular(
-                                              6,
+                                child: queue.isEmpty
+                                    ? Center(
+                                        child: Text(
+                                          'No tracks in queue',
+                                          style: TextStyle(
+                                            color: _fg.withValues(alpha: 0.7),
+                                          ),
+                                        ),
+                                      )
+                                    : ReorderableListView.builder(
+                                        itemCount: queue.length,
+                                        onReorderItem: (oldIndex, newIndex) {
+                                          if (!_isCari) {
+                                            player.moveQueueItem(
+                                              oldIndex,
+                                              newIndex,
+                                            );
+                                          }
+                                        },
+                                        itemBuilder: (context, index) {
+                                          final queuedTrack = queue[index];
+                                          final isCurrent =
+                                              index == currentQueueIndex;
+                                          return Padding(
+                                            key: ValueKey(
+                                              '${trackPathKey(queuedTrack.path)}_$index',
                                             ),
-                                            child: CachedArtwork(
-                                              path: t.coverPath,
-                                              width: 44,
-                                              height: 44,
-                                              fallback: Container(
-                                                width: 44,
-                                                height: 44,
-                                                color: Colors.grey.shade800,
-                                                child: XoraIcon(
-                                                  XoraIcons.musicNote,
-                                                  color: _fg,
-                                                ),
+                                            padding: const EdgeInsets.symmetric(
+                                              vertical: 4,
+                                            ),
+                                            child: Container(
+                                              decoration: isCurrent
+                                                  ? BoxDecoration(
+                                                      color: _fg.withValues(
+                                                        alpha: 0.1,
+                                                      ),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                            8,
+                                                          ),
+                                                    )
+                                                  : null,
+                                              padding: const EdgeInsets.all(6),
+                                              child: Row(
+                                                children: [
+                                                  ClipRRect(
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                          6,
+                                                        ),
+                                                    child: CachedArtwork(
+                                                      path:
+                                                          queuedTrack.coverPath,
+                                                      width: 44,
+                                                      height: 44,
+                                                      fallback: Container(
+                                                        width: 44,
+                                                        height: 44,
+                                                        color: Colors
+                                                            .grey
+                                                            .shade800,
+                                                        child: XoraIcon(
+                                                          XoraIcons.musicNote,
+                                                          color: _fg,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 12),
+                                                  Expanded(
+                                                    child: Column(
+                                                      crossAxisAlignment:
+                                                          CrossAxisAlignment
+                                                              .start,
+                                                      children: [
+                                                        Text(
+                                                          queuedTrack.title,
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow
+                                                              .ellipsis,
+                                                          style: TextStyle(
+                                                            color: _fg
+                                                                .withValues(
+                                                                  alpha: 0.9,
+                                                                ),
+                                                            fontWeight:
+                                                                isCurrent
+                                                                ? FontWeight
+                                                                      .bold
+                                                                : FontWeight
+                                                                      .w600,
+                                                            fontSize: 13,
+                                                          ),
+                                                        ),
+                                                        Text(
+                                                          isCurrent
+                                                              ? 'Reproduciendo · ${queuedTrack.artist}'
+                                                              : queuedTrack
+                                                                    .artist,
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow
+                                                              .ellipsis,
+                                                          style: TextStyle(
+                                                            fontSize: 11,
+                                                            color: _fg
+                                                                .withValues(
+                                                                  alpha: 0.6,
+                                                                ),
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                  if (isCurrent)
+                                                    Icon(
+                                                      Icons.equalizer,
+                                                      color: _fg,
+                                                    )
+                                                  else if (!_isCari)
+                                                    ReorderableDragStartListener(
+                                                      index: index,
+                                                      child: XoraIcon(
+                                                        XoraIcons.grip,
+                                                        size: 20,
+                                                        color: _fg,
+                                                      ),
+                                                    ),
+                                                ],
                                               ),
                                             ),
-                                          ),
-                                          const SizedBox(width: 12),
-                                          Expanded(
-                                            child: Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                Text(
-                                                  t.title,
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: TextStyle(
-                                                    color: _fg.withValues(
-                                                      alpha: 0.9,
-                                                    ),
-                                                    fontWeight: FontWeight.w600,
-                                                    fontSize: 13,
-                                                  ),
-                                                ),
-                                                Text(
-                                                  t.artist,
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: TextStyle(
-                                                    fontSize: 11,
-                                                    color: _fg.withValues(
-                                                      alpha: 0.6,
-                                                    ),
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                          ReorderableDragStartListener(
-                                            index: index,
-                                            child: XoraIcon(
-                                              XoraIcons.grip,
-                                              size: 20,
-                                              color: _fg,
-                                            ),
-                                          ),
-                                        ],
+                                          );
+                                        },
                                       ),
-                                    );
-                                  },
-                                ),
                               ),
                               const SizedBox(height: 12),
                             ],
@@ -480,46 +475,38 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                       : player.previous,
                                 ),
                                 const SizedBox(width: 24),
-                                Hero(
-                                  tag: PlayerScreen.playHeroTag,
-                                  child: GestureDetector(
-                                    onTap: _isCari
-                                        ? cari.togglePlayback
-                                        : player.togglePlayPause,
-                                    child: Container(
-                                      width: 72,
-                                      height: 72,
-                                      decoration: BoxDecoration(
-                                        color: _fg,
-                                        shape: BoxShape.circle,
-                                      ),
-                                      child: Center(
-                                        child: XoraIcon(
-                                          (_isCari
-                                                  ? cari.isPlaying
-                                                  : player.isPlaying)
-                                              ? XoraIcons.pause
-                                              : XoraIcons.playArrow,
-                                          color: _backgroundColor,
-                                          size: 28,
-                                        ),
+                                GestureDetector(
+                                  onTap: _isCari
+                                      ? cari.togglePlayback
+                                      : player.togglePlayPause,
+                                  child: Container(
+                                    width: 72,
+                                    height: 72,
+                                    decoration: BoxDecoration(
+                                      color: _fg,
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: Center(
+                                      child: XoraIcon(
+                                        (_isCari
+                                                ? cari.isPlaying
+                                                : player.isPlaying)
+                                            ? XoraIcons.pause
+                                            : XoraIcons.playArrow,
+                                        color: _backgroundColor,
+                                        size: 28,
                                       ),
                                     ),
                                   ),
                                 ),
                                 const SizedBox(width: 24),
-                                Hero(
-                                  tag: PlayerScreen.nextHeroTag,
-                                  child: IconButton(
-                                    icon: XoraIcon(
-                                      XoraIcons.skipNext,
-                                      color: _fg,
-                                      size: 28,
-                                    ),
-                                    onPressed: _isCari
-                                        ? cari.next
-                                        : player.next,
+                                IconButton(
+                                  icon: XoraIcon(
+                                    XoraIcons.skipNext,
+                                    color: _fg,
+                                    size: 28,
                                   ),
+                                  onPressed: _isCari ? cari.next : player.next,
                                 ),
                               ],
                             ),
@@ -555,9 +542,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                     ),
                                     onPressed: displayTrack == null
                                         ? null
-                                        : () => FavoritesStore.instance.toggle(
-                                            displayTrack,
-                                          ),
+                                        : () => LocalMusicService.instance
+                                              .toggleFavorite(displayTrack),
                                   ),
                                   IconButton(
                                     tooltip: 'Repeat voice line',
@@ -585,22 +571,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                 mainAxisAlignment:
                                     MainAxisAlignment.spaceEvenly,
                                 children: [
-                                  Hero(
-                                    tag: PlayerScreen.addHeroTag,
-                                    child: IconButton(
-                                      tooltip: 'Add to playlist',
-                                      icon: XoraIcon(
-                                        XoraIcons.plus,
-                                        color: _fg,
-                                        size: 28,
-                                      ),
-                                      onPressed: track == null
-                                          ? null
-                                          : () => showTrackPlaylistOptions(
-                                              context,
-                                              track,
-                                            ),
+                                  IconButton(
+                                    tooltip: 'Add to playlist',
+                                    icon: XoraIcon(
+                                      XoraIcons.plus,
+                                      color: _fg,
+                                      size: 28,
                                     ),
+                                    onPressed: track == null
+                                        ? null
+                                        : () => showTrackPlaylistOptions(
+                                            context,
+                                            track,
+                                          ),
                                   ),
                                   IconButton(
                                     icon: XoraIcon(
@@ -614,17 +597,16 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                           : XoraIcons.heart,
                                       color: _fg,
                                     ),
-                                    onPressed: () {
+                                    onPressed: () async {
                                       if (track != null) {
-                                        FavoritesStore.instance.toggle(track);
+                                        await LocalMusicService.instance
+                                            .toggleFavorite(track);
                                       }
                                     },
                                   ),
                                   IconButton(
                                     icon: XoraIcon(
-                                      player.shuffleMode == 2
-                                          ? XoraIcons.wandMagicSparkles
-                                          : XoraIcons.shuffle,
+                                      XoraIcons.shuffle,
                                       color: player.shuffle
                                           ? _fg
                                           : _fg.withValues(alpha: 0.5),

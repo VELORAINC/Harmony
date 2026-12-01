@@ -52,4 +52,111 @@ void main() {
     expect(store.tracksOf('Destino'), [track]);
     expect(store.tracksOf('Origen'), isEmpty);
   });
+
+  testWidgets('swiping a playlist track removes its row', (
+    WidgetTester tester,
+  ) async {
+    const track = LocalTrack(
+      path: '/music/song.mp3',
+      title: 'Canción',
+      artist: 'Artista',
+    );
+    final dismissedTracks = <LocalTrack>[];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PlaylistScreen(
+          title: 'Mi playlist',
+          tracks: const [track],
+          showMiniPlayer: false,
+          onTrackDismissed: (dismissedTrack) async {
+            dismissedTracks.add(dismissedTrack);
+            return true;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final dismissible = find.byType(Dismissible);
+    expect(dismissible, findsOneWidget);
+    await tester.ensureVisible(dismissible);
+    await tester.drag(dismissible, const Offset(-500, 0));
+    await tester.pumpAndSettle();
+
+    expect(dismissedTracks, [track]);
+    expect(find.text('No tracks'), findsOneWidget);
+  });
+
+  testWidgets('swiping a track from left to right queues it next', (
+    WidgetTester tester,
+  ) async {
+    const track = LocalTrack(
+      path: '/music/song.mp3',
+      title: 'Canción',
+      artist: 'Artista',
+    );
+    final queuedTracks = <LocalTrack>[];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PlaylistScreen(
+          title: 'Mi playlist',
+          tracks: const [track],
+          showMiniPlayer: false,
+          onTrackQueuedNext: (queuedTrack) async {
+            queuedTracks.add(queuedTrack);
+            return true;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final dismissible = find.byType(Dismissible);
+    await tester.ensureVisible(dismissible);
+    await tester.drag(dismissible, const Offset(500, 0));
+    await tester.pumpAndSettle();
+
+    expect(queuedTracks, [track]);
+    expect(find.text('Canción'), findsOneWidget);
+    expect(find.text('No tracks'), findsNothing);
+  });
+
+  testWidgets(
+    'Local playlist tracks can be queued next without being removed',
+    (WidgetTester tester) async {
+      const track = LocalTrack(
+        path: '/music/song.mp3',
+        title: 'Canción',
+        artist: 'Artista',
+      );
+
+      final queuedTracks = <LocalTrack>[];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PlaylistScreen(
+            title: 'Local',
+            tracks: const [track],
+            showMiniPlayer: false,
+            onTrackQueuedNext: (queuedTrack) async {
+              queuedTracks.add(queuedTrack);
+              return true;
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final dismissible = find.byType(Dismissible);
+      expect(dismissible, findsOneWidget);
+      await tester.ensureVisible(dismissible);
+      await tester.drag(dismissible, const Offset(500, 0));
+      await tester.pumpAndSettle();
+
+      expect(queuedTracks, [track]);
+      expect(find.text('Canción'), findsOneWidget);
+    },
+  );
 }

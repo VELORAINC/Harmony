@@ -76,6 +76,12 @@ class PlaylistsScreen extends StatelessWidget {
                     coverPath: coverPath,
                     coverData: coverData,
                   ),
+              onTrackDismissed: (track) async =>
+                  await LocalMusicService.instance.moveTrackToLocal(
+                    track,
+                    removeFromFolderPath: folder.path,
+                  ) !=
+                  null,
               tracks: tracks,
             ),
           ),

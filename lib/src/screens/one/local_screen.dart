@@ -10,7 +10,7 @@ class LocalScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return FutureBuilder(
-      future: LocalMusicService.instance.scan(),
+      future: LocalMusicService.instance.scanLocalTracks(),
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
           return const Scaffold(

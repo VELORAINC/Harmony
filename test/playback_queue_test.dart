@@ -64,4 +64,37 @@ void main() {
     expect(selection.startIndex, 0);
     expect(selection.tracks, tracks);
   });
+
+  test('inserts a track immediately after the current track', () {
+    final selection = insertTrackNext(tracks, 1, tracks[3]);
+
+    expect(selection.startIndex, 1);
+    expect(selection.tracks, [tracks[0], tracks[1], tracks[3], tracks[2]]);
+  });
+
+  test('moves an already queued track to immediately after current', () {
+    final selection = insertTrackNext(tracks, 2, tracks[0]);
+
+    expect(selection.startIndex, 1);
+    expect(selection.tracks, [tracks[1], tracks[2], tracks[0], tracks[3]]);
+  });
+
+  test('does not duplicate the currently playing track', () {
+    final selection = insertTrackNext(tracks, 1, tracks[1]);
+
+    expect(selection.startIndex, 1);
+    expect(selection.tracks, tracks);
+  });
+
+  test('forces the requested next track even when shuffle is enabled', () {
+    final nextIndex = nextPlaybackIndex(
+      tracks,
+      0,
+      shuffle: true,
+      forcedNextTrackPath: tracks[2].path,
+      random: Random(5),
+    );
+
+    expect(nextIndex, 2);
+  });
 }

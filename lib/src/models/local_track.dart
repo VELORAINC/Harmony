@@ -1,17 +1,20 @@
+import 'package:harmony/src/services/track_text_cleaner.dart';
+
 class LocalTrack {
   const LocalTrack({
     required this.path,
     required this.title,
-    required this.artist,
+    required String artist,
     this.album = '',
     this.durationMs = 0,
     this.coverPath,
     this.modifiedAt,
-  });
+  }) : _artist = artist;
 
   final String path;
   final String title;
-  final String artist;
+  final String _artist;
+  String get artist => TrackTextCleaner.cleanArtist(_artist);
   final String album;
   final int durationMs;
   final String? coverPath;

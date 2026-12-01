@@ -161,35 +161,34 @@ class _MiniPlayerState extends State<MiniPlayer> {
                               Expanded(
                                 child: Row(
                                   children: [
-                                    Hero(
-                                      tag: PlayerScreen.artworkHeroTag,
-                                      child: isCari
-                                          ? ClipRRect(
-                                              borderRadius:
-                                                  BorderRadius.circular(9),
-                                              child: Image.asset(
-                                                'assets/Logo-Cari.png',
-                                                width: 40,
-                                                height: 40,
-                                                fit: BoxFit.cover,
-                                              ),
-                                            )
-                                          : CachedArtwork(
-                                              path: track!.coverPath,
+                                    isCari
+                                        ? ClipRRect(
+                                            borderRadius: BorderRadius.circular(
+                                              9,
+                                            ),
+                                            child: Image.asset(
+                                              'assets/Logo-Cari.png',
                                               width: 40,
                                               height: 40,
-                                              borderRadius:
-                                                  BorderRadius.circular(9),
-                                              fallback: Container(
-                                                width: 40,
-                                                height: 40,
-                                                color: Colors.grey.shade300,
-                                                child: const XoraIcon(
-                                                  XoraIcons.musicNote,
-                                                ),
+                                              fit: BoxFit.cover,
+                                            ),
+                                          )
+                                        : CachedArtwork(
+                                            path: track!.coverPath,
+                                            width: 40,
+                                            height: 40,
+                                            borderRadius: BorderRadius.circular(
+                                              9,
+                                            ),
+                                            fallback: Container(
+                                              width: 40,
+                                              height: 40,
+                                              color: Colors.grey.shade300,
+                                              child: const XoraIcon(
+                                                XoraIcons.musicNote,
                                               ),
                                             ),
-                                    ),
+                                          ),
                                     const SizedBox(width: 9),
                                     Expanded(
                                       child: Column(
@@ -229,27 +228,7 @@ class _MiniPlayerState extends State<MiniPlayer> {
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   if (!cariActive)
-                                    Hero(
-                                      tag: PlayerScreen.addHeroTag,
-                                      child: IconButton(
-                                        constraints:
-                                            const BoxConstraints.tightFor(
-                                              width: 36,
-                                              height: 36,
-                                            ),
-                                        padding: EdgeInsets.zero,
-                                        visualDensity: VisualDensity.compact,
-                                        icon: const XoraIcon(XoraIcons.plus),
-                                        onPressed: () =>
-                                            showTrackPlaylistOptions(
-                                              context,
-                                              track!,
-                                            ),
-                                      ),
-                                    ),
-                                  Hero(
-                                    tag: PlayerScreen.playHeroTag,
-                                    child: IconButton(
+                                    IconButton(
                                       constraints:
                                           const BoxConstraints.tightFor(
                                             width: 36,
@@ -257,33 +236,41 @@ class _MiniPlayerState extends State<MiniPlayer> {
                                           ),
                                       padding: EdgeInsets.zero,
                                       visualDensity: VisualDensity.compact,
-                                      icon: XoraIcon(
-                                        (cariActive
-                                                ? _cari.isPlaying
-                                                : _player.isPlaying)
-                                            ? XoraIcons.pause
-                                            : XoraIcons.playArrow,
+                                      icon: const XoraIcon(XoraIcons.plus),
+                                      onPressed: () => showTrackPlaylistOptions(
+                                        context,
+                                        track!,
                                       ),
-                                      onPressed: cariActive
-                                          ? _cari.togglePlayback
-                                          : _player.togglePlay,
                                     ),
+                                  IconButton(
+                                    constraints: const BoxConstraints.tightFor(
+                                      width: 36,
+                                      height: 36,
+                                    ),
+                                    padding: EdgeInsets.zero,
+                                    visualDensity: VisualDensity.compact,
+                                    icon: XoraIcon(
+                                      (cariActive
+                                              ? _cari.isPlaying
+                                              : _player.isPlaying)
+                                          ? XoraIcons.pause
+                                          : XoraIcons.playArrow,
+                                    ),
+                                    onPressed: cariActive
+                                        ? _cari.togglePlayback
+                                        : _player.togglePlay,
                                   ),
-                                  Hero(
-                                    tag: PlayerScreen.nextHeroTag,
-                                    child: IconButton(
-                                      constraints:
-                                          const BoxConstraints.tightFor(
-                                            width: 36,
-                                            height: 36,
-                                          ),
-                                      padding: EdgeInsets.zero,
-                                      visualDensity: VisualDensity.compact,
-                                      icon: const XoraIcon(XoraIcons.skipNext),
-                                      onPressed: cariActive
-                                          ? _cari.next
-                                          : _player.next,
+                                  IconButton(
+                                    constraints: const BoxConstraints.tightFor(
+                                      width: 36,
+                                      height: 36,
                                     ),
+                                    padding: EdgeInsets.zero,
+                                    visualDensity: VisualDensity.compact,
+                                    icon: const XoraIcon(XoraIcons.skipNext),
+                                    onPressed: cariActive
+                                        ? _cari.next
+                                        : _player.next,
                                   ),
                                 ],
                               ),

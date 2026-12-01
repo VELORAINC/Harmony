@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -30,6 +31,9 @@ class PlaylistScreen extends StatefulWidget {
     this.backgroundColor,
     this.onShuffle,
     this.onCoverChanged,
+    this.onTrackDismissed,
+    this.onTrackQueuedNext,
+    this.isFavoritesPlaylist = false,
   });
 
   final String title;
@@ -47,6 +51,9 @@ class PlaylistScreen extends StatefulWidget {
   final VoidCallback? onShuffle;
   final Future<void> Function(String? coverPath, String? coverData)?
   onCoverChanged;
+  final Future<bool> Function(LocalTrack track)? onTrackDismissed;
+  final Future<bool> Function(LocalTrack track)? onTrackQueuedNext;
+  final bool isFavoritesPlaylist;
 
   @override
   State<PlaylistScreen> createState() => _PlaylistScreenState();
@@ -57,6 +64,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
   String? _coverData;
   String? _colorSource;
   Color? _backgroundColor;
+  final Set<String> _dismissedTrackKeys = {};
 
   String get title => widget.title;
   Widget? get cover => widget.cover;
@@ -188,13 +196,71 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
   }
 
   List<LocalTrack> get _rows {
-    if (tracks != null) return sortTracksAlphabetically(tracks!);
+    if (tracks != null) {
+      return sortTracksAlphabetically(
+        tracks!.where(
+          (track) => !_dismissedTrackKeys.contains(trackPathKey(track.path)),
+        ),
+      );
+    }
     return List.generate(
       20,
       (i) => LocalTrack(
         path: '',
         title: 'Track ${i + 1}',
         artist: 'Artist ${i + 1}',
+      ),
+    );
+  }
+
+  bool get _isLocalPlaylist => title.toLowerCase() == 'local';
+
+  Future<void> _handleTrackDismissed(LocalTrack track) async {
+    final pathKey = trackPathKey(track.path);
+    setState(() => _dismissedTrackKeys.add(pathKey));
+
+    var removed = false;
+    try {
+      final callback = widget.onTrackDismissed;
+      if (callback != null) {
+        removed = await callback(track);
+      } else {
+        final isFavorites = widget.isFavoritesPlaylist;
+        final movedTrack = await LocalMusicService.instance.moveTrackToLocal(
+          track,
+          preserveFavoriteMembership: !isFavorites,
+        );
+        if (movedTrack != null) {
+          if (isFavorites) {
+            FavoritesStore.instance.remove(movedTrack);
+          } else {
+            PlaylistsStore.instance.removeTrack(title, movedTrack.path);
+          }
+          removed = true;
+        }
+      }
+    } catch (_) {}
+
+    if (!mounted || removed) return;
+    setState(() => _dismissedTrackKeys.remove(pathKey));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Could not move this track to Local')),
+    );
+  }
+
+  Future<void> _handleTrackQueuedNext(LocalTrack track) async {
+    final callback = widget.onTrackQueuedNext;
+    final queued = callback == null
+        ? await PlayerService.instance.addNext(track)
+        : await callback(track);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          queued
+              ? 'Added to play next'
+              : 'Could not add this track to the queue',
+        ),
       ),
     );
   }
@@ -475,16 +541,14 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                       ListenableBuilder(
                         listenable: PlayerService.instance,
                         builder: (context, _) {
-                          final mode = PlayerService.instance.shuffleMode;
-                          final icon = mode == 2
-                              ? XoraIcons.wandMagicSparkles
-                              : XoraIcons.shuffle;
-                          final color = mode == 0 ? _mutedColor : _textColor;
+                          final player = PlayerService.instance;
+                          final color = player.shuffle
+                              ? _textColor
+                              : _mutedColor;
                           return _CircleButton(
-                            icon: icon,
+                            icon: XoraIcons.shuffle,
                             color: color,
-                            onPressed: () =>
-                                PlayerService.instance.toggleShuffle(),
+                            onPressed: player.toggleShuffle,
                           );
                         },
                       ),
@@ -527,30 +591,62 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
           else
             SliverList.builder(
               itemCount: rows.length,
-              itemBuilder: (context, index) => _TrackRow(
-                track: rows[index],
-                isReal: tracks != null,
-                textColor: _textColor,
-                mutedColor: _mutedColor,
-                onAddToPlaylist: () => _showAddToPlaylist(rows[index]),
-                onTap: () {
-                  if (tracks != null) {
-                    PlayerService.instance.play(
-                      rows[index],
-                      queue: rows,
-                      playlistName: title,
-                      playlistColor: backgroundColor,
-                    );
-                  } else {
-                    PlayerService.instance.playQueue(
-                      rows,
-                      index,
-                      playlistName: title,
-                      playlistColor: backgroundColor,
-                    );
-                  }
-                },
-              ),
+              itemBuilder: (context, index) {
+                final track = rows[index];
+                final row = _TrackRow(
+                  track: track,
+                  isReal: tracks != null,
+                  textColor: _textColor,
+                  mutedColor: _mutedColor,
+                  onAddToPlaylist: () => _showAddToPlaylist(track),
+                  onTap: () {
+                    if (tracks != null) {
+                      PlayerService.instance.play(
+                        track,
+                        queue: rows,
+                        playlistName: title,
+                        playlistColor: backgroundColor,
+                      );
+                    } else {
+                      PlayerService.instance.playQueue(
+                        rows,
+                        index,
+                        playlistName: title,
+                        playlistColor: backgroundColor,
+                      );
+                    }
+                  },
+                );
+                if (tracks == null) return row;
+                return Dismissible(
+                  key: ValueKey('playlist-track-${trackPathKey(track.path)}'),
+                  direction: _isLocalPlaylist
+                      ? DismissDirection.startToEnd
+                      : DismissDirection.horizontal,
+                  confirmDismiss: (direction) async {
+                    if (direction != DismissDirection.startToEnd) return true;
+                    await _handleTrackQueuedNext(track);
+                    return false;
+                  },
+                  background: Container(
+                    alignment: Alignment.centerLeft,
+                    padding: const EdgeInsets.symmetric(horizontal: 24),
+                    color: Colors.green,
+                    child: const Icon(Icons.queue_music, color: Colors.white),
+                  ),
+                  secondaryBackground: Container(
+                    alignment: Alignment.centerRight,
+                    padding: const EdgeInsets.symmetric(horizontal: 24),
+                    color: Colors.redAccent,
+                    child: const Icon(
+                      Icons.move_to_inbox_outlined,
+                      color: Colors.white,
+                    ),
+                  ),
+                  onDismissed: (_) => unawaited(_handleTrackDismissed(track)),
+                  child: row,
+                );
+              },
             ),
           SliverToBoxAdapter(
             child: SizedBox(
@@ -638,7 +734,8 @@ class _TrackRow extends StatelessWidget {
                       color: fav ? textColor : mutedColor,
                       size: 20,
                     ),
-                    onPressed: () => FavoritesStore.instance.toggle(track),
+                    onPressed: () =>
+                        LocalMusicService.instance.toggleFavorite(track),
                   );
                 },
               ),

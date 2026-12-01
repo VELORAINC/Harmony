@@ -19,12 +19,14 @@ class PlayerService extends ChangeNotifier {
   void handleComplete() {
     if (_isCrossfading) return;
     final cari = CariPlaybackService.instance;
-    if (cari.isActive && cari.isPlayingSongs) {
-      if (!_isPlaying) return;
+    final completedTrack = currentTrack;
+    if (cari.isActive) {
       _isPlaying = false;
       _position = Duration.zero;
+      cari.handleSongCompleted(completedTrack);
       _publishMediaSession();
-      unawaited(cari.handleSongCompleted());
+      notifyListeners();
+      unawaited(cari.advanceAfterTrack(completedTrack));
       return;
     }
     if (_queue.isEmpty) {
@@ -40,6 +42,7 @@ class PlayerService extends ChangeNotifier {
     }
     if (_queue.length <= 1) {
       _isPlaying = false;
+      _position = Duration.zero;
       _publishMediaSession();
       notifyListeners();
       return;
@@ -58,13 +61,16 @@ class PlayerService extends ChangeNotifier {
   );
   Timer? _pollTimer;
   Timer? _crossfadeTimer;
+  Future<void>? _crossfadeTick;
   Timer? _sleepTimer;
   Timer? _equalizerSaveTimer;
+  Duration? _pollingInterval;
 
   List<LocalTrack> _queue = [];
   int _index = 0;
+  String? _forcedNextTrackPath;
   bool _isPlaying = false;
-  int _shuffleMode = 0; // 0 off, 1 shuffle, 2 smart
+  int _shuffleMode = 0; // 0 off, 1 shuffle
   int _repeatCount = 0; // 0 off, 1, 2
   int _repeatRemaining = 0;
   int _crossfadeSeconds = 0;
@@ -79,7 +85,6 @@ class PlayerService extends ChangeNotifier {
   int? _preparedNextIndex;
   int? _plannedNextIndex;
   int? _crossfadeTargetIndex;
-  int _crossfadeElapsedMs = 0;
   int _playGeneration = 0;
   int _preparationGeneration = 0;
   static const _crossfadePreference = 'crossfade_seconds';
@@ -129,6 +134,11 @@ class PlayerService extends ChangeNotifier {
       changed = true;
       return replacement;
     }).toList();
+    final forcedNextTrack = _forcedNextTrackPath;
+    if (forcedNextTrack != null) {
+      _forcedNextTrackPath =
+          replacements[trackPathKey(forcedNextTrack)]?.path ?? forcedNextTrack;
+    }
     if (!changed) return;
     _invalidatePreparedTrack();
     RecentTracksService.instance.replaceTrackPaths(replacements);
@@ -157,10 +167,23 @@ class PlayerService extends ChangeNotifier {
   }
 
   Future<void> setCrossfadeSeconds(int seconds) async {
+    final previousSeconds = _crossfadeSeconds;
     _crossfadeSeconds = seconds.clamp(0, 12).toInt();
+    if (_crossfadeSeconds != previousSeconds &&
+        (_isCrossfading ||
+            (_crossfadeSeconds == 0 &&
+                (_crossfadeTimer != null ||
+                    _preparedNextIndex != null ||
+                    _isPreparingNext)))) {
+      await _cancelCrossfade();
+    }
     final preferences = await SharedPreferences.getInstance();
     await preferences.setInt(_crossfadePreference, _crossfadeSeconds);
     notifyListeners();
+    if (_isPlaying) _startPolling();
+    if (_crossfadeSeconds > 0 && _isPlaying) {
+      unawaited(_maybeCrossfade());
+    }
   }
 
   Future<void> setPlaybackSpeed(double speed) async {
@@ -308,12 +331,16 @@ class PlayerService extends ChangeNotifier {
   }) async {
     final generation = ++_playGeneration;
     if (!fromCari && CariPlaybackService.instance.isActive) {
-      await CariPlaybackService.instance.deactivate(restorePlayback: false);
+      await CariPlaybackService.instance.deactivate();
     }
     if (generation != _playGeneration) return;
     if (resetRepeat) _repeatRemaining = _repeatCount;
     final track = currentTrack;
     if (track == null || !isLocalTrackPath(track.path)) return;
+    if (_forcedNextTrackPath != null &&
+        trackPathKey(_forcedNextTrackPath!) == trackPathKey(track.path)) {
+      _forcedNextTrackPath = null;
+    }
     _isPlaying = false;
     _position = startPosition;
     _duration = fastStart && track.durationMs > 0
@@ -347,6 +374,11 @@ class PlayerService extends ChangeNotifier {
     if (generation != _playGeneration) return;
     if (startPlaying) {
       await _primary.play();
+      if (generation != _playGeneration) {
+        final cari = CariPlaybackService.instance;
+        if (cari.isActive && !cari.isPlayingSongs) await _primary.pause();
+        return;
+      }
       _isPlaying = true;
       _startPolling();
       RecentTracksService.instance.record(track);
@@ -369,61 +401,17 @@ class PlayerService extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Future<void> playCariQueue(
-    List<LocalTrack> tracks, {
-    int startIndex = 0,
-  }) async {
-    _queue = tracks.where((track) => isLocalTrackPath(track.path)).toList();
-    if (_queue.isEmpty) return;
-    _index = startIndex.clamp(0, _queue.length - 1).toInt();
-    _currentPlaylistName = 'Cari';
-    _currentPlaylistColor = const Color(0xFF4A0018);
-    await _playCurrent(fromCari: true, fastStart: true);
-  }
-
-  Future<void> restoreAfterCari({
-    required List<LocalTrack> queue,
-    required int index,
-    required Duration position,
-    required bool wasPlaying,
-    String? playlistName,
-    Color? playlistColor,
-  }) async {
-    if (queue.isEmpty) {
-      ++_playGeneration;
-      await _cancelCrossfade();
-      await _primary.stop();
-      _queue = [];
-      _index = 0;
-      _position = Duration.zero;
-      _duration = Duration.zero;
-      _isPlaying = false;
-      _pollTimer?.cancel();
-      _publishMediaSession(updateMedia: true);
-      notifyListeners();
-      return;
-    }
-    _queue = List.of(queue);
-    _index = index.clamp(0, _queue.length - 1).toInt();
-    _currentPlaylistName = playlistName ?? _currentPlaylistName;
-    _currentPlaylistColor = playlistColor;
-    await _playCurrent(
-      fromCari: true,
-      startPosition: position,
-      startPlaying: wasPlaying,
-    );
-  }
-
   Future<void> _cancelCrossfade() async {
     _crossfadeTimer?.cancel();
     _crossfadeTimer = null;
     _isCrossfading = false;
     _crossfadeTargetIndex = null;
-    _crossfadeElapsedMs = 0;
     _preparedNextIndex = null;
     _plannedNextIndex = null;
     _preparationGeneration++;
     _isPreparingNext = false;
+    final pendingTick = _crossfadeTick;
+    if (pendingTick != null) await pendingTick;
     await _primary.setVolume(1);
     await _secondary.stop();
   }
@@ -451,23 +439,37 @@ class PlayerService extends ChangeNotifier {
   }
 
   void _startCrossfade(int nextIndex) {
-    if (_isCrossfading || _preparedNextIndex != nextIndex) return;
+    if (!_canCrossfade || _preparedNextIndex != nextIndex) return;
     _isCrossfading = true;
     _crossfadeTargetIndex = nextIndex;
-    _crossfadeElapsedMs = 0;
-    unawaited(_secondary.play());
     _crossfadeTimer?.cancel();
-    _crossfadeTimer = Timer.periodic(const Duration(milliseconds: 80), (_) {
-      if (!_isPlaying) return;
-      _crossfadeElapsedMs += 80;
-      final totalMs = max(1, _crossfadeSeconds * 1000);
-      final progress = (_crossfadeElapsedMs / totalMs)
-          .clamp(0.0, 1.0)
-          .toDouble();
-      unawaited(_primary.setVolume(cos(progress * pi / 2)));
-      unawaited(_secondary.setVolume(sin(progress * pi / 2)));
-      if (progress >= 1) unawaited(_finishCrossfade());
+    _crossfadeTimer = Timer.periodic(const Duration(milliseconds: 40), (_) {
+      if (CariPlaybackService.instance.isActive || _crossfadeSeconds == 0) {
+        unawaited(_cancelCrossfade());
+        return;
+      }
+      if (!_isPlaying || _crossfadeTick != null) return;
+      _crossfadeTick = _updateCrossfadeVolumes().whenComplete(() {
+        _crossfadeTick = null;
+      });
     });
+    unawaited(_secondary.play().catchError((Object _) => _cancelCrossfade()));
+  }
+
+  Future<void> _updateCrossfadeVolumes() async {
+    if (!_isCrossfading || !_isPlaying) return;
+    final nextPosition = await _secondary.getPosition();
+    if (!_isCrossfading || !_isPlaying || nextPosition == null) return;
+    final totalMs = max(1, _crossfadeSeconds * 1000);
+    final progress = (nextPosition.inMilliseconds / totalMs)
+        .clamp(0.0, 1.0)
+        .toDouble();
+    if (nextPosition <= Duration.zero) return;
+    await Future.wait([
+      _primary.setVolume(cos(progress * pi / 2)),
+      _secondary.setVolume(sin(progress * pi / 2)),
+    ]);
+    if (_isCrossfading && progress >= 1) await _finishCrossfade();
   }
 
   Future<void> _finishCrossfade() async {
@@ -481,10 +483,16 @@ class PlayerService extends ChangeNotifier {
     _secondary = previous;
     _index = _crossfadeTargetIndex ?? _index;
     _crossfadeTargetIndex = null;
+    final currentTrack = this.currentTrack;
+    if (currentTrack != null &&
+        _forcedNextTrackPath != null &&
+        trackPathKey(_forcedNextTrackPath!) ==
+            trackPathKey(currentTrack.path)) {
+      _forcedNextTrackPath = null;
+    }
     _preparedNextIndex = null;
     _plannedNextIndex = null;
     _isCrossfading = false;
-    _crossfadeElapsedMs = 0;
     await _primary.setVolume(1);
     _position = await _primary.getPosition() ?? Duration.zero;
     _duration = await _primary.getDuration() ?? Duration.zero;
@@ -493,6 +501,7 @@ class PlayerService extends ChangeNotifier {
     if (track != null) RecentTracksService.instance.record(track);
     _publishMediaSession(updateMedia: true);
     notifyListeners();
+    _ensurePollingInterval();
   }
 
   Future<void> _updatePlayback() async {
@@ -503,11 +512,8 @@ class PlayerService extends ChangeNotifier {
       final duration = await _primary.getDuration();
       if (position != null) _position = position;
       if (duration != null) _duration = duration;
-      final cari = CariPlaybackService.instance;
-      if (cari.isActive && cari.isPlayingSongs) {
-        cari.observeSongPosition(currentTrack, _position);
-      }
       await _maybeCrossfade();
+      _ensurePollingInterval();
       _publishMediaSession();
       notifyListeners();
     } finally {
@@ -516,12 +522,17 @@ class PlayerService extends ChangeNotifier {
   }
 
   Future<void> _maybeCrossfade() async {
-    if (!_isPlaying ||
-        _isCrossfading ||
-        _crossfadeSeconds == 0 ||
-        _repeatRemaining > 0 ||
-        _queue.length < 2 ||
-        _duration <= Duration.zero) {
+    if (CariPlaybackService.instance.isActive) {
+      if (_isCrossfading ||
+          _crossfadeTimer != null ||
+          _plannedNextIndex != null ||
+          _preparedNextIndex != null ||
+          _isPreparingNext) {
+        await _cancelCrossfade();
+      }
+      return;
+    }
+    if (!_canCrossfade) {
       return;
     }
     final nextIndex = _plannedNextIndex ?? _nextTrackIndex();
@@ -538,13 +549,23 @@ class PlayerService extends ChangeNotifier {
     }
   }
 
+  bool get _canCrossfade =>
+      _isPlaying &&
+      !_isCrossfading &&
+      !CariPlaybackService.instance.isActive &&
+      _crossfadeSeconds > 0 &&
+      _repeatRemaining == 0 &&
+      _queue.length >= 2 &&
+      _duration > Duration.zero;
+
   int _nextTrackIndex() {
-    if (_shuffleMode == 0) return (_index + 1) % _queue.length;
-    int nextIndex;
-    do {
-      nextIndex = Random().nextInt(_queue.length);
-    } while (nextIndex == _index);
-    return nextIndex;
+    return nextPlaybackIndex(
+      _queue,
+      _index,
+      shuffle: _shuffleMode != 0,
+      forcedNextTrackPath: _forcedNextTrackPath,
+      random: Random(),
+    );
   }
 
   void addToQueue(List<LocalTrack> tracks) {
@@ -557,6 +578,26 @@ class PlayerService extends ChangeNotifier {
       }
     }
     notifyListeners();
+  }
+
+  Future<bool> addNext(LocalTrack track) async {
+    if (!isLocalTrackPath(track.path)) return false;
+    final cari = CariPlaybackService.instance;
+    if (cari.isActive) await cari.deactivate();
+
+    final queueWasEmpty = _queue.isEmpty;
+    final selection = insertTrackNext(_queue, _index, track);
+    _queue = selection.tracks;
+    _index = selection.startIndex;
+    if (queueWasEmpty) {
+      _forcedNextTrackPath = null;
+    } else if (selection.nextTrackPath != null) {
+      _forcedNextTrackPath = selection.nextTrackPath;
+    }
+    _invalidatePreparedTrack();
+    _publishMediaSession(updateMedia: true);
+    notifyListeners();
+    return true;
   }
 
   void moveQueueItem(int from, int to) {
@@ -611,6 +652,7 @@ class PlayerService extends ChangeNotifier {
       _queue = [track];
       _index = 0;
     }
+    _forcedNextTrackPath = null;
     _playCurrent();
   }
 
@@ -618,6 +660,7 @@ class PlayerService extends ChangeNotifier {
     List<LocalTrack> tracks, {
     String? playlistName,
     Color? playlistColor,
+    bool fromCari = false,
   }) {
     if (playlistName != null) _currentPlaylistName = playlistName;
     if (playlistColor != null) _currentPlaylistColor = playlistColor;
@@ -625,7 +668,46 @@ class PlayerService extends ChangeNotifier {
     if (selection.tracks.isEmpty) return;
     _queue = selection.tracks;
     _index = selection.startIndex;
-    _playCurrent();
+    _forcedNextTrackPath = null;
+    _playCurrent(fromCari: fromCari);
+  }
+
+  void playCariTrack(
+    List<LocalTrack> tracks,
+    LocalTrack track, {
+    int? cycleIndex,
+  }) {
+    final queue = tracks.where((item) => isLocalTrackPath(item.path)).toList();
+    if (queue.isEmpty) return;
+    final index =
+        cycleIndex ??
+        queue.indexWhere(
+          (item) => trackPathKey(item.path) == trackPathKey(track.path),
+        );
+    if (index < 0 ||
+        index >= queue.length ||
+        trackPathKey(queue[index].path) != trackPathKey(track.path)) {
+      return;
+    }
+    _queue = queue;
+    _index = index;
+    _forcedNextTrackPath = null;
+    _currentPlaylistName = 'Cari';
+    _currentPlaylistColor = const Color(0xFF4A0018);
+    _playCurrent(fromCari: true, fastStart: true);
+  }
+
+  Future<void> pauseForCariVoice() async {
+    ++_playGeneration;
+    if (_isCrossfading || _crossfadeTimer != null) {
+      await _cancelCrossfade();
+    }
+    if (_isPlaying) {
+      await _primary.pause();
+      _isPlaying = false;
+      _publishMediaSession();
+      notifyListeners();
+    }
   }
 
   void playQueue(
@@ -641,6 +723,7 @@ class PlayerService extends ChangeNotifier {
     _queue = queue.where((track) => isLocalTrackPath(track.path)).toList();
     if (_queue.isEmpty) return;
     _index = _queue.indexWhere((track) => track.path == queue[startIndex].path);
+    _forcedNextTrackPath = null;
     _playCurrent();
   }
 
@@ -654,8 +737,8 @@ class PlayerService extends ChangeNotifier {
 
   void togglePlayPause() => togglePlay();
   void toggleShuffle() {
-    _shuffleMode = (_shuffleMode + 1) % 3;
-    if (_queue.isNotEmpty) {
+    _shuffleMode = (_shuffleMode + 1) % 2;
+    if (_queue.isNotEmpty && !CariPlaybackService.instance.isActive) {
       final current = currentTrack;
       final rest = List<LocalTrack>.from(_queue);
       if (current != null && rest.isNotEmpty) {
@@ -684,11 +767,22 @@ class PlayerService extends ChangeNotifier {
   }
 
   void _startPolling() {
+    _pollingInterval = null;
+    _ensurePollingInterval();
+  }
+
+  void _ensurePollingInterval() {
+    final remaining = _duration - _position;
+    final nearCrossfade =
+        _crossfadeSeconds > 0 &&
+        _queue.length >= 2 &&
+        _duration > Duration.zero &&
+        remaining <= Duration(seconds: _crossfadeSeconds + 2);
+    final interval = Duration(milliseconds: nearCrossfade ? 100 : 500);
+    if (_pollTimer != null && _pollingInterval == interval) return;
     _pollTimer?.cancel();
-    _pollTimer = Timer.periodic(
-      const Duration(milliseconds: 500),
-      (_) => unawaited(_updatePlayback()),
-    );
+    _pollingInterval = interval;
+    _pollTimer = Timer.periodic(interval, (_) => unawaited(_updatePlayback()));
   }
 
   void togglePlay() {
@@ -706,29 +800,41 @@ class PlayerService extends ChangeNotifier {
   }
 
   void next({bool fromCari = false}) {
+    final cari = CariPlaybackService.instance;
+    if (cari.isActive) {
+      if (!cari.isPlayingSongs) {
+        unawaited(cari.next());
+        return;
+      }
+      final skippedTrack = currentTrack;
+      cari.handleManualSkip(skippedTrack);
+      unawaited(cari.advanceAfterTrack(skippedTrack));
+      return;
+    }
     if (_queue.isEmpty) return;
-    _index = fromCari ? (_index + 1) % _queue.length : _nextTrackIndex();
+    _index = _nextTrackIndex();
     _playCurrent(fromCari: fromCari);
   }
 
-  void previous() {
+  void previous({bool fromCari = false}) {
+    final cari = CariPlaybackService.instance;
+    if (cari.isActive) {
+      unawaited(cari.previous());
+      return;
+    }
     if (_queue.isEmpty) return;
     if (_shuffleMode == 0) {
       _index = (_index - 1 + _queue.length) % _queue.length;
     } else {
       _index = _nextTrackIndex();
     }
-    _playCurrent();
+    _playCurrent(fromCari: fromCari);
   }
 
   void _invalidatePreparedTrack() {
-    if (_isCrossfading) {
-      _crossfadeTimer?.cancel();
-      _crossfadeTimer = null;
-      _isCrossfading = false;
-      _crossfadeTargetIndex = null;
-      _crossfadeElapsedMs = 0;
-      unawaited(_primary.setVolume(1));
+    if (_isCrossfading || _crossfadeTimer != null) {
+      unawaited(_cancelCrossfade());
+      return;
     }
     _preparedNextIndex = null;
     _plannedNextIndex = null;

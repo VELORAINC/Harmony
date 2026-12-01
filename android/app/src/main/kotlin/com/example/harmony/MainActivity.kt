@@ -3,7 +3,9 @@ package com.velora.harmony
 import android.Manifest
 import android.content.ContentUris
 import android.content.ContentValues
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -16,6 +18,14 @@ class MainActivity : AudioServiceActivity() {
     private var pendingCoverResult: MethodChannel.Result? = null
     private var pendingCoverName: String? = null
     private var pendingCoverBytes: ByteArray? = null
+    private var pendingFileOperation: PendingFileOperation? = null
+
+    private data class PendingFileOperation(
+        val result: MethodChannel.Result,
+        val action: String,
+        val uris: List<Uri>,
+        val destinationPath: String? = null,
+    )
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -35,6 +45,140 @@ class MainActivity : AudioServiceActivity() {
             }
             saveCover(name, bytes, result)
         }
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            FILE_MANAGEMENT_CHANNEL,
+        ).setMethodCallHandler { call, result ->
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                result.success(null)
+                return@setMethodCallHandler
+            }
+            when (call.method) {
+                "moveAudioFile" -> {
+                    val sourcePath = call.argument<String>("sourcePath")
+                    val destinationPath = call.argument<String>("destinationPath")
+                    if (sourcePath.isNullOrEmpty() || destinationPath.isNullOrEmpty()) {
+                        result.success(false)
+                    } else {
+                        requestFileOperation(
+                            "move",
+                            listOf(sourcePath),
+                            destinationPath,
+                            result,
+                        )
+                    }
+                }
+                "deleteAudioFiles" -> {
+                    val paths = call.argument<List<String>>("paths")
+                    if (paths.isNullOrEmpty()) {
+                        result.success(false)
+                    } else {
+                        requestFileOperation("delete", paths, null, result)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun requestFileOperation(
+        action: String,
+        paths: List<String>,
+        destinationPath: String?,
+        result: MethodChannel.Result,
+    ) {
+        if (pendingFileOperation != null) {
+            result.success(false)
+            return
+        }
+        val uris = paths.mapNotNull(::findAudioUri)
+        if (uris.size != paths.size) {
+            result.success(false)
+            return
+        }
+        try {
+            val request = if (action == "delete") {
+                MediaStore.createDeleteRequest(contentResolver, uris)
+            } else {
+                MediaStore.createWriteRequest(contentResolver, uris)
+            }
+            pendingFileOperation = PendingFileOperation(
+                result = result,
+                action = action,
+                uris = uris,
+                destinationPath = destinationPath,
+            )
+            startIntentSenderForResult(
+                request.intentSender,
+                FILE_OPERATION_REQUEST,
+                null,
+                0,
+                0,
+                0,
+            )
+        } catch (error: Exception) {
+            pendingFileOperation = null
+            result.error("file_operation_failed", error.message, null)
+        }
+    }
+
+    private fun findAudioUri(path: String): Uri? {
+        val collection = MediaStore.Audio.Media.getContentUri("external")
+        return contentResolver.query(
+            collection,
+            arrayOf(MediaStore.MediaColumns._ID),
+            "${MediaStore.MediaColumns.DATA}=?",
+            arrayOf(path),
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                ContentUris.withAppendedId(collection, cursor.getLong(0))
+            } else {
+                null
+            }
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != FILE_OPERATION_REQUEST) return
+        val operation = pendingFileOperation ?: return
+        pendingFileOperation = null
+        if (resultCode != RESULT_OK) {
+            operation.result.success(false)
+            return
+        }
+        try {
+            val succeeded = if (operation.action == "move") {
+                moveMediaStoreFile(operation.uris.single(), operation.destinationPath!!)
+            } else {
+                operation.uris.all { !mediaStoreFileExists(it) }
+            }
+            operation.result.success(succeeded)
+        } catch (error: Exception) {
+            operation.result.error("file_operation_failed", error.message, null)
+        }
+    }
+
+    private fun moveMediaStoreFile(uri: Uri, destinationPath: String): Boolean {
+        val externalStoragePath = Environment.getExternalStorageDirectory().canonicalPath
+        val destination = File(destinationPath).canonicalFile
+        if (!destination.path.startsWith("$externalStoragePath/")) return false
+        val relativeDirectory = destination.parentFile?.canonicalPath
+            ?.removePrefix("$externalStoragePath/")
+            ?.replace(File.separatorChar, '/')
+            ?.plus("/")
+            ?: return false
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, destination.name)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDirectory)
+        }
+        return contentResolver.update(uri, values, null, null) > 0 && destination.exists()
+    }
+
+    private fun mediaStoreFileExists(uri: Uri): Boolean {
+        return contentResolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)
+            ?.use { it.moveToFirst() } ?: false
     }
 
     private fun saveCover(name: String, bytes: ByteArray, result: MethodChannel.Result) {
@@ -177,6 +321,8 @@ class MainActivity : AudioServiceActivity() {
 
     companion object {
         private const val COVER_STORAGE_CHANNEL = "com.velora.harmony/cover_storage"
+        private const val FILE_MANAGEMENT_CHANNEL = "com.velora.harmony/file_management"
         private const val WRITE_COVER_PERMISSION_REQUEST = 7412
+        private const val FILE_OPERATION_REQUEST = 7413
     }
 }

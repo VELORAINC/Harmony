@@ -41,17 +41,21 @@ class TrackTextCleaner {
   }
 
   static String cleanArtist(String input) {
-    var parts = input
-        .split(RegExp(r'[/,&;|]'))
-        .expand(
-          (p) => p.split(
-            RegExp(
-              r'\bfeat\.?\b|\bft\.?\b|\bfeaturing\b',
-              caseSensitive: false,
-            ),
-          ),
+    final parts = input
+        .replaceAll(
+          RegExp(r'\bfeat\.?\b|\bft\.?\b|\bfeaturing\b', caseSensitive: false),
+          ' · ',
         )
-        .map((p) => p.trim())
+        .replaceAll(RegExp(r'\s*[;|]\s*'), ' · ')
+        .replaceAll(RegExp(r'\s*,\s*'), ' · ')
+        .replaceAll(RegExp(r'\s*/\s*'), ' · ')
+        .split(' · ')
+        .map((p) {
+          final artist = p.trim();
+          return RegExp(r'^Kris R\.$', caseSensitive: false).hasMatch(artist)
+              ? artist.substring(0, artist.length - 1)
+              : artist;
+        })
         .where((p) => p.isNotEmpty)
         .toList();
     // Deduplicate case-insensitively.

@@ -166,5 +166,6 @@ void main() {
     expect(playlist.title, 'Device Albums');
     expect(playlist.canEditCover, isTrue);
     expect(playlist.tracks, isEmpty);
+    expect(playlist.onTrackDismissed, isNotNull);
   });
 }

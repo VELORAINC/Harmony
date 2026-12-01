@@ -410,6 +410,18 @@ class LocalMusicService {
     }
   }
 
+  Future<List<LocalTrack>> scanLocalTracks() async {
+    var tracks = await scan();
+    final refresh = _inflight;
+    if (refresh != null) tracks = await refresh;
+    return sortTracksAlphabetically(
+      tracks.where(
+        (track) =>
+            _roots.any((root) => p.isWithin(p.join(root, 'LOCAL'), track.path)),
+      ),
+    );
+  }
+
   Future<void> _updateTrackReferences(
     LocalTrack oldTrack,
     LocalTrack newTrack, {
@@ -436,12 +448,14 @@ class LocalMusicService {
     ]);
     libraryTracks.value = _cached!;
     await _saveCache(_cached!);
+    final destinationIsLocal =
+        p.basename(destinationFolderPath).toUpperCase() == 'LOCAL';
     final updatedFolders = folderPlaylists.value.map((folder) {
       final updatedTracks = <LocalTrack>[
         for (final folderTrack in folder.tracks)
           if (trackPathKey(folderTrack.path) != oldPathKey) folderTrack,
         if (folderPaths.contains(folder.path) ||
-            folder.path == destinationFolderPath)
+            (!destinationIsLocal && folder.path == destinationFolderPath))
           newTrack,
       ];
       return DeviceFolderPlaylist(
@@ -452,7 +466,8 @@ class LocalMusicService {
         coverData: folder.coverData,
       );
     }).toList();
-    if (!updatedFolders.any((folder) => folder.path == destinationFolderPath)) {
+    if (!destinationIsLocal &&
+        !updatedFolders.any((folder) => folder.path == destinationFolderPath)) {
       updatedFolders.add(
         DeviceFolderPlaylist(
           name: p.basename(destinationFolderPath),
@@ -462,16 +477,12 @@ class LocalMusicService {
       );
     }
     folderPlaylists.value = updatedFolders;
-    FavoritesStore.instance.setAutomaticFavorites(
-      folderPlaylists.value
-          .where((folder) => folder.name == 'FAVORITES')
-          .expand((folder) => folder.tracks),
-    );
   }
 
   Future<LocalTrack> prepareTrackForPlaylistAddition(
     LocalTrack track, {
     String? addToFolderPath,
+    bool preserveFavoriteMembership = true,
   }) async {
     final scanInProgress = _inflight;
     if (scanInProgress != null) await scanInProgress;
@@ -498,8 +509,35 @@ class LocalMusicService {
       }
       break;
     }
-    final sourceIsLocal = p.basename(sourceFolderPath ?? '') == 'LOCAL';
+    final sourceIsFavorites =
+        p.basename(sourceFolderPath ?? '').toUpperCase() == 'FAVORITES';
+    if (!preserveFavoriteMembership) {
+      folderPaths.removeWhere(
+        (folderPath) => p.basename(folderPath).toUpperCase() == 'FAVORITES',
+      );
+    }
+    final sourceIsLocal = _roots.any(
+      (root) => p.isWithin(p.join(root, 'LOCAL'), track.path),
+    );
     if (sourceIsLocal) {
+      if (!preserveFavoriteMembership) {
+        final previousAssociations = _folderTrackAssociations.map(
+          (path, associatedTracks) =>
+              MapEntry(path, Map<String, LocalTrack>.of(associatedTracks)),
+        );
+        for (final entry in _folderTrackAssociations.entries) {
+          if (p.basename(entry.key).toUpperCase() == 'FAVORITES') {
+            entry.value.remove(pathKey);
+          }
+        }
+        if (!await _saveFolderTrackAssociations()) {
+          _folderTrackAssociations
+            ..clear()
+            ..addAll(previousAssociations);
+          return track;
+        }
+        FavoritesStore.instance.removeAutomaticFavorite(track);
+      }
       if (addToFolderPath != null) {
         final previousTrack =
             _folderTrackAssociations[addToFolderPath]?[pathKey];
@@ -530,7 +568,10 @@ class LocalMusicService {
       }
       return track;
     }
-    if (folderPaths.length <= 2 || sourceFolderPath == null) return track;
+    if ((!sourceIsFavorites && folderPaths.length <= 2) ||
+        sourceFolderPath == null) {
+      return track;
+    }
 
     final localFolderPath = p.join(p.dirname(sourceFolderPath), 'LOCAL');
     final localDirectory = Directory(localFolderPath);
@@ -586,7 +627,165 @@ class LocalMusicService {
       folderPaths: folderPaths,
       destinationFolderPath: localFolderPath,
     );
+    if (!preserveFavoriteMembership) {
+      FavoritesStore.instance.removeAutomaticFavorite(localTrack);
+    }
     return localTrack;
+  }
+
+  Future<LocalTrack?> moveTrackToLocal(
+    LocalTrack track, {
+    bool preserveFavoriteMembership = true,
+    String? removeFromFolderPath,
+  }) async {
+    final scanInProgress = _inflight;
+    if (scanInProgress != null) await scanInProgress;
+    await _ensureFolderTrackAssociationsLoaded();
+    final favorites = FavoritesStore.instance;
+    await favorites.ready;
+
+    String? rootPath;
+    for (final root in _roots) {
+      if (p.isWithin(root, track.path)) {
+        rootPath = root;
+        break;
+      }
+    }
+    if (rootPath == null) return null;
+
+    final localFolderPath = p.join(rootPath, 'LOCAL');
+    final pathKey = trackPathKey(track.path);
+    if (p.isWithin(localFolderPath, track.path)) {
+      final foldersToRemove = <String>{
+        ?removeFromFolderPath,
+        if (!preserveFavoriteMembership)
+          for (final folderPath in _folderTrackAssociations.keys)
+            if (p.basename(folderPath).toUpperCase() == 'FAVORITES') folderPath,
+      };
+      if (foldersToRemove.isNotEmpty) {
+        final previousAssociations = _folderTrackAssociations.map(
+          (path, associatedTracks) =>
+              MapEntry(path, Map<String, LocalTrack>.of(associatedTracks)),
+        );
+        for (final folderPath in foldersToRemove) {
+          _folderTrackAssociations[folderPath]?.remove(pathKey);
+        }
+        if (!await _saveFolderTrackAssociations()) {
+          _folderTrackAssociations
+            ..clear()
+            ..addAll(previousAssociations);
+          return null;
+        }
+        folderPlaylists.value = folderPlaylists.value.map((folder) {
+          if (!foldersToRemove.contains(folder.path)) return folder;
+          return DeviceFolderPlaylist(
+            name: folder.name,
+            path: folder.path,
+            tracks: folder.tracks
+                .where(
+                  (folderTrack) => trackPathKey(folderTrack.path) != pathKey,
+                )
+                .toList(),
+            coverPath: folder.coverPath,
+            coverData: folder.coverData,
+          );
+        }).toList();
+      }
+      if (!preserveFavoriteMembership) {
+        favorites.removeAutomaticFavorite(track);
+      }
+      return track;
+    }
+
+    final localDirectory = Directory(localFolderPath);
+    if (!Platform.isAndroid) {
+      try {
+        await localDirectory.create(recursive: true);
+      } catch (_) {
+        return null;
+      }
+    }
+    final source = File(track.path);
+    final destination = await _availableLocalDestination(
+      localDirectory,
+      source,
+    );
+    final movedFile = await _moveFile(source, destination);
+    if (movedFile == null) return null;
+
+    final localTrack = LocalTrack(
+      path: movedFile.path,
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      durationMs: track.durationMs,
+      coverPath: track.coverPath,
+      modifiedAt: track.modifiedAt,
+    );
+    final favoriteFolderPaths = <String>{};
+    if (preserveFavoriteMembership) {
+      for (final entry in _folderTrackAssociations.entries) {
+        if (p.basename(entry.key).toUpperCase() == 'FAVORITES' &&
+            entry.value.containsKey(pathKey)) {
+          favoriteFolderPaths.add(entry.key);
+        }
+      }
+      if (favorites.isFavorite(track)) {
+        final favoritesFolderPath = p.join(rootPath, 'FAVORITES');
+        if (p.isWithin(favoritesFolderPath, track.path)) {
+          favoriteFolderPaths.add(favoritesFolderPath);
+        }
+      }
+    }
+
+    final previousAssociations = _folderTrackAssociations.map(
+      (path, associatedTracks) =>
+          MapEntry(path, Map<String, LocalTrack>.of(associatedTracks)),
+    );
+    for (final association in _folderTrackAssociations.values) {
+      association.remove(pathKey);
+    }
+    for (final folderPath in favoriteFolderPaths) {
+      _folderTrackAssociations.putIfAbsent(
+        folderPath,
+        () => {},
+      )[trackPathKey(localTrack.path)] = localTrack;
+    }
+    if (!await _saveFolderTrackAssociations()) {
+      _folderTrackAssociations
+        ..clear()
+        ..addAll(previousAssociations);
+      await _moveFile(movedFile, source);
+      return null;
+    }
+
+    await _updateTrackReferences(
+      track,
+      localTrack,
+      folderPaths: favoriteFolderPaths,
+      destinationFolderPath: localFolderPath,
+    );
+    if (!preserveFavoriteMembership) {
+      favorites.removeAutomaticFavorite(localTrack);
+    }
+    return localTrack;
+  }
+
+  Future<void> toggleFavorite(LocalTrack track) async {
+    final favorites = FavoritesStore.instance;
+    await favorites.ready;
+    if (!favorites.isAutomaticFavorite(track)) {
+      favorites.toggle(track);
+      return;
+    }
+
+    final updatedTrack = await prepareTrackForPlaylistAddition(
+      track,
+      preserveFavoriteMembership: false,
+    );
+    if (!favorites.isAutomaticFavorite(updatedTrack)) {
+      favorites.remove(updatedTrack);
+    }
   }
 
   Future<bool> addTrackToDeviceFolder(
@@ -987,6 +1186,56 @@ class LocalMusicService {
     }
   }
 
+  void _appendArtist(List<String> artists, dynamic value) {
+    if (value is Iterable) {
+      for (final artist in value) {
+        _appendArtist(artists, artist);
+      }
+      return;
+    }
+    final artist = value?.toString().trim();
+    if (artist == null || artist.isEmpty) return;
+    if (artists.every(
+      (existing) => existing.toLowerCase() != artist.toLowerCase(),
+    )) {
+      artists.add(artist);
+    }
+  }
+
+  String _readArtist(File file, dynamic genericMetadata) {
+    final artists = <String>[];
+    final extension = p.extension(file.path).toLowerCase();
+    try {
+      final reader = file.openSync();
+      try {
+        if (extension == '.mp3') {
+          final parsed = metadata.MP3Parser().parse(reader);
+          _appendArtist(artists, parsed.leadPerformer);
+          _appendArtist(artists, genericMetadata.performers);
+          if (artists.isEmpty) _appendArtist(artists, parsed.originalArtist);
+          if (artists.isEmpty) _appendArtist(artists, parsed.bandOrOrchestra);
+        } else if ({'.flac', '.ogg', '.opus', '.webm'}.contains(extension)) {
+          final parsed = switch (extension) {
+            '.flac' => metadata.FlacParser().parse(reader),
+            '.webm' => metadata.WebmParser().parse(reader),
+            _ => metadata.OGGParser(fetchImage: false).parse(reader),
+          };
+          _appendArtist(artists, parsed.artist);
+          _appendArtist(artists, parsed.performer);
+          if (artists.isEmpty) _appendArtist(artists, parsed.albumArtist);
+        }
+      } finally {
+        reader.closeSync();
+      }
+    } catch (_) {}
+
+    if (artists.isEmpty) {
+      _appendArtist(artists, genericMetadata.artist);
+      _appendArtist(artists, genericMetadata.performers);
+    }
+    return artists.map(TrackTextCleaner.cleanArtist).join(' · ');
+  }
+
   Future<List<LocalTrack>> _doScan() async {
     try {
       await _ensureFolderCoversLoaded();
@@ -1068,6 +1317,7 @@ class LocalMusicService {
             );
             coverPath = coverFile.path;
           }
+          final artist = _readArtist(file, meta);
           track = LocalTrack(
             path: file.path,
             title: (meta.title != null && meta.title!.trim().isNotEmpty)
@@ -1075,9 +1325,7 @@ class LocalMusicService {
                 : TrackTextCleaner.cleanTitle(
                     p.basenameWithoutExtension(file.path),
                   ),
-            artist: (meta.artist != null && meta.artist!.trim().isNotEmpty)
-                ? TrackTextCleaner.cleanArtist(meta.artist!)
-                : 'Unknown artist',
+            artist: artist.isNotEmpty ? artist : 'Unknown artist',
             album: meta.album ?? '',
             durationMs: meta.duration?.inMilliseconds ?? 0,
             coverPath: coverPath,

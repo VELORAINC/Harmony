@@ -26,6 +26,7 @@ class FavoritesScreen extends StatelessWidget {
           tracks: favorites,
           showAppBar: true,
           showMiniPlayer: true,
+          isFavoritesPlaylist: true,
         );
       },
     );

@@ -363,6 +363,12 @@ class _HomeScreenState extends State<HomeScreen>
                     coverPath: coverPath,
                     coverData: coverData,
                   ),
+              onTrackDismissed: (track) async =>
+                  await LocalMusicService.instance.moveTrackToLocal(
+                    track,
+                    removeFromFolderPath: folder.path,
+                  ) !=
+                  null,
               tracks: tracks,
             ),
           ),

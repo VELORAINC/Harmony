@@ -25,6 +25,10 @@ class FavoritesStore {
 
   bool isFavorite(LocalTrack track) => paths.value.contains(track.path);
 
+  bool isAutomaticFavorite(LocalTrack track) => _automaticTracks.any(
+    (favorite) => trackPathKey(favorite.path) == trackPathKey(track.path),
+  );
+
   void setAutomaticFavorites(Iterable<LocalTrack> automaticTracks) {
     _automaticTracks = uniqueTracksByPath(
       automaticTracks.where((track) => isLocalTrackPath(track.path)),
@@ -133,6 +137,16 @@ class FavoritesStore {
     _save();
   }
 
+  void removeAutomaticFavorite(LocalTrack track) {
+    final oldLength = _automaticTracks.length;
+    _automaticTracks = _automaticTracks
+        .where(
+          (favorite) => trackPathKey(favorite.path) != trackPathKey(track.path),
+        )
+        .toList();
+    if (_automaticTracks.length != oldLength) _publishTracks();
+  }
+
   void remove(LocalTrack track) {
     _manualTracks.removeWhere(
       (favorite) => trackPathKey(favorite.path) == trackPathKey(track.path),
@@ -148,6 +162,11 @@ class FavoritesStore {
       final replacement = replacements[trackPathKey(_manualTracks[index].path)];
       if (replacement != null) _manualTracks[index] = replacement;
     }
+    _automaticTracks = uniqueTracksByPath(
+      _automaticTracks.map(
+        (track) => replacements[trackPathKey(track.path)] ?? track,
+      ),
+    );
     final unique = uniqueTracksByPath(_manualTracks);
     _manualTracks
       ..clear()
