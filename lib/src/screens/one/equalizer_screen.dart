@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:xora/xora.dart';
 
 import 'package:harmony/src/services/playback_engine.dart';
 import 'package:harmony/src/services/player_service.dart';
@@ -63,106 +64,77 @@ class EqualizerScreen extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Ecualizador')),
-      body: ListenableBuilder(
-        listenable: player,
-        builder: (context, _) {
-          final selected = player.equalizerPreset;
-          return ListView(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
-            children: [
-              Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: colors.primaryContainer,
-                  borderRadius: BorderRadius.circular(24),
-                ),
-                child: Row(
+      body: Column(
+        children: [
+          const XoraBackTopBar(title: 'Ecualizador'),
+          Expanded(
+            child: ListenableBuilder(
+              listenable: player,
+              builder: (context, _) {
+                final selected = player.equalizerPreset;
+                return ListView(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
                   children: [
-                    Icon(
-                      Icons.equalizer_rounded,
-                      size: 38,
-                      color: colors.onPrimaryContainer,
-                    ),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Tu sonido, a tu manera',
-                            style: Theme.of(context).textTheme.titleMedium
-                                ?.copyWith(
-                                  color: colors.onPrimaryContainer,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'Mueve las bandas y escucha el cambio al instante.',
-                            style: Theme.of(context).textTheme.bodySmall
-                                ?.copyWith(color: colors.onPrimaryContainer),
-                          ),
-                        ],
+                    Text(
+                      'BANDAS',
+                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                        color: colors.primary,
+                        letterSpacing: 1.2,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 24),
-              Text(
-                'BANDAS',
-                style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                  color: colors.primary,
-                  letterSpacing: 1.2,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 10),
-              if (player.supportsEqualizer && player.equalizerBands.isNotEmpty)
-                _EqualizerBands(bands: player.equalizerBands)
-              else
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Row(
-                      children: [
-                        Icon(Icons.info_outline_rounded, color: colors.primary),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Text(
-                            player.supportsEqualizer
-                                ? 'Reproduce una canción para ajustar sus bandas en tiempo real.'
-                                : 'Los controles de bandas están disponibles en Android.',
+                    const SizedBox(height: 10),
+                    if (player.supportsEqualizer &&
+                        player.equalizerBands.isNotEmpty)
+                      _EqualizerBands(bands: player.equalizerBands)
+                    else
+                      Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.info_outline_rounded,
+                                color: colors.primary,
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Text(
+                                  player.supportsEqualizer
+                                      ? 'Reproduce una canción para ajustar sus bandas en tiempo real.'
+                                      : 'Los controles de bandas están disponibles en Android.',
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ],
+                      ),
+                    const SizedBox(height: 24),
+                    Text(
+                      'PERFILES',
+                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                        color: colors.primary,
+                        letterSpacing: 1.2,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
-                  ),
-                ),
-              const SizedBox(height: 24),
-              Text(
-                'PERFILES',
-                style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                  color: colors.primary,
-                  letterSpacing: 1.2,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 10),
-              for (final preset in _presets)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: _PresetTile(
-                    preset: preset,
-                    selected: preset.id == selected,
-                    enabled: player.supportsEqualizer,
-                    onTap: () => player.setEqualizerPreset(preset.id),
-                  ),
-                ),
-            ],
-          );
-        },
+                    const SizedBox(height: 10),
+                    for (final preset in _presets)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: _PresetTile(
+                          preset: preset,
+                          selected: preset.id == selected,
+                          enabled: player.supportsEqualizer,
+                          onTap: () => player.setEqualizerPreset(preset.id),
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ],
       ),
     );
   }
